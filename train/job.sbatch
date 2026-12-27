@@ -33,7 +33,7 @@ NAME=main                   # the run; its files go to runs/NAME
 UPDATES=200000              # its end, counted from the first start
 ENVS=16384                  # environments per GPU: 16384 on a B300, 8192 on a card with 32 GB
 PLACEMENT=replicated        # every GPU holds all objects; "sharded" divides them, for cards with less memory
-REPO=GayunLam/grasp-pose    # Hugging Face dataset repository of the data; a private one needs "hf auth login" or HF_TOKEN
+REPO=GayunLam/grasp-pose    # Hugging Face dataset repository of the data
 MAKE_DATA=tabletop          # our target set: its finished steps are downloaded, the others run first (train/PREPARE.md)
 # If the nodes have several networks, name the fast one (see "ip addr" and "ibv_devinfo" on a node):
 # export NCCL_SOCKET_IFNAME=NAME NCCL_IB_HCA=NAME

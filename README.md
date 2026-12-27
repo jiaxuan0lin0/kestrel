@@ -13,7 +13,6 @@ git clone https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
 ## Train
 
 ```bash
-hf auth login             # once: the data repository is private
 sbatch train/job.sbatch   # installs, downloads the data, computes the missing tables, trains
 ```
 

@@ -8,7 +8,7 @@ train/setup.sh --prepared --repo GayunLam/grasp-pose
 train/prepare.sh --name tabletop       # makes the tables that are not finished
 ```
 
-The data repository is a private dataset on Hugging Face; log in first with `hf auth login`.
+The data are a public [dataset on Hugging Face](https://huggingface.co/datasets/GayunLam/grasp-pose).
 
 ## What is in git and what is not
 

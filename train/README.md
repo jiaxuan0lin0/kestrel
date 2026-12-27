@@ -42,8 +42,6 @@ error and train differently. Requirements and known problems: [docs/INSTALL.md](
 
 ## 2. Data
 
-The data repository is private, so log in first with `hf auth login`.
-
 ```bash
 export KESTREL_DATA=/fast/disk/kestrel_data    # without it: data/ in this repository
 train/setup.sh --prepared --repo GayunLam/grasp-pose    # objects, target grasps and the finished tables, 28 GB

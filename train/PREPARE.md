@@ -7,7 +7,7 @@ on our data you need none of this: [download it](README.md#2-data).
 export KESTREL_DATA=<new directory>          # not the directory of the downloaded training data
 train/setup.sh --source --dexonomy --repo <data repository>
 train/prepare.sh --name my_set --grasps <folder>    # all steps, on all GPUs; finished steps are skipped
-train/launch.sh --name first --updates 70000 -- --target-set my_set_restmodes
+train/launch.sh --name first --updates 200000 -- --target-set my_set_restmodes
 ```
 
 `train/prepare.sh --name my_set --list` shows what is done. `--from`, `--to` and `--only` choose steps, `--dry-run` prints the

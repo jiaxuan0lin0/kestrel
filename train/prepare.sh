@@ -399,5 +399,5 @@ for step in 1 2 3 4 5 6 7 8 10 11 9 12 13 14; do  # the longest, 9, is late: 12 
     fi
 done
 if (( TO == 14 && ! DRY )); then
-    echo "Start the training with: train/launch.sh --name first --updates 70000 -- --target-set ${NAME}_restmodes"
+    echo "Start the training with: train/launch.sh --name first --updates 200000 -- --target-set ${NAME}_restmodes"
 fi

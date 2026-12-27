@@ -12,7 +12,7 @@ sbatch train/job.sbatch
 Without Slurm, follow steps 1 and 2; then one command trains on all GPUs of a machine:
 
 ```bash
-train/launch.sh --name first --updates 70000 -- --target-set tabletop_restmodes
+train/launch.sh --name first --updates 200000 -- --target-set tabletop_restmodes
 ```
 
 | File | Purpose |
@@ -80,7 +80,7 @@ on another:
 
 ```bash
 sbatch --nodes=8 --gpus=45 --cpus-per-gpu=14 --time=3-00:00:00 \
-    train/slurm.sh --repo GayunLam/grasp-pose --make-data tabletop --name big --updates 70000 --envs 16384
+    train/slurm.sh --repo GayunLam/grasp-pose --make-data tabletop --name big --updates 200000 --envs 16384
 ```
 
 The job writes `slurm-kestrel-<job>.out` and goes through these steps:
@@ -103,8 +103,8 @@ The job writes `slurm-kestrel-<job>.out` and goes through these steps:
 **Without Slurm.** Run the same command on every node; only `--gpus` may differ:
 
 ```bash
-train/launch.sh --name big --updates 70000 --envs 16384 --nodes 3 --head node1:29500 --job-id run1            # all GPUs here
-train/launch.sh --name big --updates 70000 --envs 16384 --nodes 3 --head node1:29500 --job-id run1 --gpus 5   # 5 GPUs here
+train/launch.sh --name big --updates 200000 --envs 16384 --nodes 3 --head node1:29500 --job-id run1            # all GPUs here
+train/launch.sh --name big --updates 200000 --envs 16384 --nodes 3 --head node1:29500 --job-id run1 --gpus 5   # 5 GPUs here
 ```
 
 - Files go to `runs/NAME`, or `$KESTREL_RUNS/NAME`. **All nodes must share this folder**: each GPU writes its part of a

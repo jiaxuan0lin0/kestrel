@@ -30,7 +30,7 @@
 
 # ---- 2. What to train ----
 NAME=main                   # the run; its files go to runs/NAME
-UPDATES=70000               # its end, counted from the first start
+UPDATES=200000              # its end, counted from the first start
 ENVS=16384                  # environments per GPU: 16384 on a B300, 8192 on a card with 32 GB
 PLACEMENT=replicated        # every GPU holds all objects; "sharded" divides them, for cards with less memory
 REPO=GayunLam/grasp-pose    # Hugging Face dataset repository of the data; a private one needs "hf auth login" or HF_TOKEN

@@ -5,8 +5,8 @@
 # Nodes, GPUs and time are options of sbatch, never fixed here:
 #
 #   sbatch --nodes=4 --gpus-per-node=8 --cpus-per-gpu=14 --time=3-00:00:00 \
-#       train/slurm.sh --repo OWNER/NAME --name NAME --updates 70000
-#   sbatch --nodes=8 --gpus=45 --cpus-per-gpu=14 --time=3-00:00:00 train/slurm.sh --name NAME --updates 70000
+#       train/slurm.sh --repo OWNER/NAME --name NAME --updates 200000
+#   sbatch --nodes=8 --gpus=45 --cpus-per-gpu=14 --time=3-00:00:00 train/slurm.sh --name NAME --updates 200000
 #
 # The second form takes 45 GPUs wherever they are free on 8 nodes, e.g. 5 on one and 6 on another.
 #

@@ -15,7 +15,7 @@ For every object the program samples hands around each target grasp, plans a pat
 with the exact convex hulls of the simulator. It tries simple paths first and more expensive ones for the rest. Every path that
 is stored has passed the replay.
 
-- One GPU needs about one minute per object, 6 GB of memory and 8 to 10 CPU cores. The labels of our set take about 35 GB.
+- One GPU needs about one minute per object, 6 GB of memory and 8 to 10 CPU cores. The labels take about 0.32 GB per object.
 - Finished objects are skipped. In a Slurm job all GPUs of all nodes share the objects.
 - The replay is C++ and is compiled at the first use. It needs `g++` and the extra `detour`.
 

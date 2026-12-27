@@ -5,20 +5,20 @@ fresh clone to the trained policy ([details](#3-train)):
 
 ```bash
 git clone https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
-# set the nodes, GPUs, time, name and data repository at the top of train/job.sbatch, then
+# set the nodes, GPUs, time and name at the top of train/job.sbatch, then
 sbatch train/job.sbatch
 ```
 
 Without Slurm, follow steps 1 and 2; then one command trains on all GPUs of a machine:
 
 ```bash
-train/launch.sh --name first --updates 70000
+train/launch.sh --name first --updates 70000 -- --target-set tabletop_restmodes
 ```
 
 | File | Purpose |
 | --- | --- |
 | `check_environment.py` | Checks that this machine has our exact software versions and working GPUs |
-| `fetch_data.py` | Downloads the training data and checks it against `data_manifest.txt`, or `example_manifest.txt` |
+| `fetch_data.py` | Downloads the data and checks every file |
 | `job.sbatch` | The file to submit to Slurm: nodes, GPUs, time and the run's settings at the top |
 | `slurm.sh` | The whole way as one Slurm job: setup, check of every node, training, continuing |
 | `setup.sh` | Installs the environment and downloads the data; does steps 1 and 2 |
@@ -46,19 +46,14 @@ The data repository is private, so log in first with `hf auth login`.
 
 ```bash
 export KESTREL_DATA=/fast/disk/kestrel_data    # without it: data/ in this repository
-python train/fetch_data.py --repo <data repository>
+train/setup.sh --prepared --repo GayunLam/grasp-pose    # objects, target grasps and the finished tables, 28 GB
+train/prepare.sh --name tabletop                        # makes the other tables, on all GPUs of this machine
 python train/check_environment.py
 ```
 
-`fetch_data.py` downloads what is missing and compares every file with `data_manifest.txt`; without `--repo` it only
-compares. `check_environment.py` must end without a `FAIL` on every node.
+Under Slurm the job does this itself. Train on the result with `-- --target-set tabletop_restmodes`.
 
-To try the installation first, download only the example set (two objects) and start a few updates with it:
-
-```bash
-python train/fetch_data.py --repo <data repository> --example
-train/launch.sh --name try --updates 3 --envs 64 --gpus 1 -- --target-set example
-```
+Every downloaded file is compared with its checksum. `check_environment.py` must end without a `FAIL` on every node.
 
 ## 3. Train
 
@@ -85,7 +80,7 @@ on another:
 
 ```bash
 sbatch --nodes=8 --gpus=45 --cpus-per-gpu=14 --time=3-00:00:00 \
-    train/slurm.sh --repo <data repository> --name big --updates 70000 --envs 16384
+    train/slurm.sh --repo GayunLam/grasp-pose --make-data tabletop --name big --updates 70000 --envs 16384
 ```
 
 The job writes `slurm-kestrel-<job>.out` and goes through these steps:
@@ -98,13 +93,11 @@ The job writes `slurm-kestrel-<job>.out` and goes through these steps:
 4. After a failure, or 5 minutes before its time limit, go back into the queue and continue from the newest checkpoint. A
    start that saved no new checkpoint is not repeated.
 
-- **To make the training data in the job instead of downloading it**, add `--make-data my_set`. The job then downloads only the
-  source files (103 MB), runs all steps of [PREPARE.md](PREPARE.md) on all its GPUs, and trains on the result. With `--data-only`
-  it stops before the training.
-- **Where compute nodes have no internet access**, run `train/setup.sh --repo <data repository>` on the login node first (with
-  `--source` if the job makes the data) and submit the same job afterwards.
-- **To try a new cluster**, take the example set: `sbatch --nodes=2 --time=1:00:00 train/job.sbatch --example --name trial
-  --updates 3 --envs 64 -- --target-set example`.
+- **To finish our data in the job**, add `--make-data tabletop`. The job downloads the finished steps of [PREPARE.md](PREPARE.md),
+  runs the others on all its GPUs, and trains on the result. With `--data-only` it stops before the training.
+- **To train on grasps of your own**, add `--make-data my_set --grasps <folder>`. The job then runs all steps.
+- **Where compute nodes have no internet access**, run `train/setup.sh --prepared --repo GayunLam/grasp-pose` on the login
+  node first (`--source --dexonomy` instead of `--prepared` for grasps of your own) and submit the same job afterwards.
 - A partition or an account goes into `job.sbatch`, or before `train/slurm.sh`.
 
 **Without Slurm.** Run the same command on every node; only `--gpus` may differ:

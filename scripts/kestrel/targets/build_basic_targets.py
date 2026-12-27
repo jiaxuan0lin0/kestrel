@@ -249,9 +249,10 @@ def main():
     from scripts.kestrel.targets.basic.mass import write_plan
 
     report.update(
-        grasp_set=str(base.path), rest_set=str(rest.path), grasps=len(base.target_ids),
-        grasp_mass_plan=str(write_plan(base, args.assets)), mass_plan=str(write_plan(rest, args.assets)),
-        dataset=str(args.dataset.resolve()), assets=str(args.assets.resolve()), rest_table=str(rest_table.resolve()),
+        grasps=len(base.target_ids), grasp_set=stored(base.path), rest_set=stored(rest.path),
+        grasp_mass_plan=stored(write_plan(base, args.assets)), mass_plan=stored(write_plan(rest, args.assets)),
+        dataset=stored(args.dataset.resolve()), assets=stored(args.assets.resolve()),
+        rest_table=stored(rest_table.resolve()),
     )
     if args.report:
         args.report.write_text(json.dumps(report, indent=1) + "\n")

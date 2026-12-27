@@ -418,7 +418,7 @@ def write_patch_table(target_set_name: str, arrays: dict) -> Path:
         raise FileExistsError(f"Refusing to replace a different patch table: {path}")
     write_stored_npz(path, arrays)
     write_assembled_header(path, PATCH_KIND, target_set=target_set.digest, provenance=(
-        {"producer": "core/mdp/reference_patches.py build_for", "inputs": {"target_set": target_set_name},
+        {"producer": "core/mdp/reference_patches.py build_for", "inputs": {"target_set": target_set.path.name},
          "parameters": {"patch_radius_m": PATCH_RADIUS_M, "tie_tolerance_m": PATCH_TIE_TOLERANCE_M,
                         "reference_table_digest": metadata["reference_table_digest"]}},))
     return path

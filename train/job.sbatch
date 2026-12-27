@@ -4,12 +4,10 @@
 #
 #     sbatch train/job.sbatch
 #
-# It runs train/slurm.sh: setup, a check of every node and of the network between them, training on all GPUs. Shortly
-# before its time limit the job goes back into the queue and continues from the newest checkpoint, until UPDATES.
-# Options before the file win over its lines. A short trial of a new cluster:
-#
-#     sbatch --nodes=2 --time=1:00:00 train/job.sbatch --example --name trial --updates 3 --envs 64 \
-#         -- --target-set example
+# It runs train/slurm.sh: setup, a check of every node and of the network between them, the steps of our data that are not
+# finished yet, training on all GPUs. Shortly before its time limit the job goes back into the queue and continues from
+# where it was, until UPDATES.
+# Options before the file win over its lines.
 
 # ---- 1. What to ask the cluster for ----
 #SBATCH --nodes=4
@@ -35,14 +33,14 @@ NAME=main                   # the run; its files go to runs/NAME
 UPDATES=70000               # its end, counted from the first start
 ENVS=16384                  # environments per GPU: 16384 on a B300, 8192 on a card with 32 GB
 PLACEMENT=replicated        # every GPU holds all objects; "sharded" divides them, for cards with less memory
-REPO=                       # Hugging Face dataset repository to download the data from; empty: it is in data/ already
-MAKE_DATA=                  # a name: first make a target set of this name on all nodes (train/PREPARE.md), then train on it
+REPO=GayunLam/grasp-pose    # Hugging Face dataset repository of the data; a private one needs "hf auth login" or HF_TOKEN
+MAKE_DATA=tabletop          # our target set: its finished steps are downloaded, the others run first (train/PREPARE.md)
 # If the nodes have several networks, name the fast one (see "ip addr" and "ibv_devinfo" on a node):
 # export NCCL_SOCKET_IFNAME=NAME NCCL_IB_HCA=NAME
 
 cd "${SLURM_SUBMIT_DIR:?submit this file with sbatch}" || exit 2
 options=(--name "$NAME" --updates "$UPDATES" --envs "$ENVS")
 [[ -z "$REPO" ]] || options+=(--repo "$REPO")
-[[ -z "$MAKE_DATA" ]] || options+=(--make-data "$MAKE_DATA")
+[[ -z "$MAKE_DATA" || " $* " == *" --make-data "* ]] || options+=(--make-data "$MAKE_DATA")
 while [[ $# -gt 0 && "$1" != -- ]]; do options+=("$1"); shift; done
 exec bash train/slurm.sh "${options[@]}" -- env.object_placement="$PLACEMENT" "${@:2}"

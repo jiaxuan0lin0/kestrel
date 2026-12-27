@@ -4,12 +4,11 @@ For everyone who trains or plays a policy, or wants to know what a file is for. 
 
 ```bash
 export KESTREL_DATA=<directory>       # without it: data/ in the repository
-python train/fetch_data.py --repo <data repository>
+train/setup.sh --prepared --repo GayunLam/grasp-pose
+train/prepare.sh --name tabletop       # makes the tables that are not finished
 ```
 
-The data repository is a private dataset on Hugging Face; log in first with `hf auth login`. To try the installation, add
-`--example`: it downloads only the target set `example`, two objects with all their inputs. Without `--repo` the script
-downloads nothing and only checks the files.
+The data repository is a private dataset on Hugging Face; log in first with `hf auth login`.
 
 ## What is in git and what is not
 
@@ -62,8 +61,7 @@ nothing else; `train/example_manifest.txt` lists its files.
 ## Check the data
 
 ```bash
-python train/fetch_data.py                     # every file against the manifest
-python train/fetch_data.py --example           # only the example set
+python train/fetch_data.py --prepared          # every downloaded file against its checksum
 python train/train.py --list-targets           # the targets of the default set
 ```
 

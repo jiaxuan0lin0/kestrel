@@ -77,15 +77,16 @@ sets() {
     local report="$WORK/targets.json"
     GRASP_SET="$(sed -n 's/^ "grasp_set": "\(.*\)",\{0,1\}$/\1/p' "$report" 2>/dev/null || true)"
     REST_SET="$(sed -n 's/^ "rest_set": "\(.*\)",\{0,1\}$/\1/p' "$report" 2>/dev/null || true)"
-    : "${GRASP_SET:=$DATA/target_sets/$NAME-DIGEST}" "${REST_SET:=$DATA/target_sets/${NAME}_restmodes-DIGEST}"
+    : "${GRASP_SET:=$NAME-DIGEST}" "${REST_SET:=${NAME}_restmodes-DIGEST}"
+    GRASP_SET="$DATA/target_sets/${GRASP_SET##*/}" REST_SET="$DATA/target_sets/${REST_SET##*/}"
     TABLES="$DATA/tables/${REST_SET##*-}"
 }
 
 TITLE=("" "robot model" "object models and distance grids" "shape codes" "target grasps" "resting poses" "target sets"
        "settled poses" "reference contacts" "arm starts" "way table" "detour labels" "detour field" "near start rows"
        "check")
-TIME=("" "in git" "20 min on 12 CPUs" "1 min, 1 GPU" "25 s per grasp and CPU, 1 GPU" "2 min, 1 GPU" "1 min"
-      "minutes, 1 GPU" "2 min" "not measured in full" "1 h on 56 cores" "1 min per object and GPU" "1 h, 1 GPU"
+TIME=("" "in git" "20 min on 12 CPUs" "1 min, 1 GPU" "25 s per grasp and CPU" "2 min, 1 GPU" "1 min"
+      "minutes, 1 GPU" "2 min" "120 GPU hours" "1 h on 56 cores" "1 min per object and GPU" "1 h, 1 GPU"
       "minutes" "1 min")
 NEEDS=("" "" "" "2" "1 2" "2" "4 5" "6" "6" "7" "6" "6" "3 11" "3 7 8 9 10 12" "13")
 
@@ -217,17 +218,6 @@ step_3() {
         --clouds "$OBJECTS/surface_clouds.npz" --output "$SHAPE/shape_orientations.pt"
 }
 
-refine() {  # refine ROUND SOURCE OBJECTS OUTPUT: Dexonomy's search around the grasps of SOURCE; the round is its seed
-    [[ -f "$4/refined/candidates.npz" ]] && return 0
-    (( DRY )) || [[ -x "$DEXONOMY_PYTHON" ]] || die "no Python at $DEXONOMY_PYTHON; install Dexonomy and set DEXONOMY_PYTHON"
-    clean "$4/init" "$4/refined"
-    run "04_init_$1" env -C "$DEXONOMY" PYTHONPATH="$DEXONOMY" "$DEXONOMY_PYTHON" -m dexonomy.realistic.refine init \
-        --shard "$2/shard_000.npz" --objects "$3" --source orig --output "$4/init"
-    run "04_refine_$1" env -C "$DEXONOMY" PYTHONPATH="$DEXONOMY" "$DEXONOMY_PYTHON" -m dexonomy.realistic.refine run \
-        --init "$4/init" --mode evolve --cells "$WORK/dexonomy/input/cells.json" --spring-steps 60 --seed "$1" \
-        --workers "$CPUS" --output "$4/refined"
-}
-
 step_4() {
     need_gpu
     source_file "$GRASPS/shard_000.npz" "the source grasps"
@@ -246,21 +236,16 @@ step_4() {
         publish "$GRASPS/tested.csv" "$WORK/grasps/report.csv"
         return
     fi
-    gpu_py 04_export scripts/kestrel/grasps/export_dexonomy_inputs.py --shard "$GRASPS/shard_000.npz" \
-        --assets "$OBJECTS" --output "$WORK/dexonomy/input"
-    local round=0 folder="$WORK/grasps" from="$GRASPS" objects="$WORK/dexonomy/input/objects" out="$WORK/dexonomy" status
-    local candidates=()
-    while true; do
-        refine "$round" "$from" "$objects" "$out"
-        candidates+=(--candidates "$from" "$out/refined/candidates.npz")
-        round=$((round + 1)) status=0
-        ALLOW=3 gpu_py "04_select_$round" scripts/kestrel/grasps/select_grasps.py "${candidates[@]}" \
-            --assets "$OBJECTS" --output "$folder" || status=$?
-        (( status == 3 )) || break  # 3: some targets need another round
-        (( round < ROUNDS )) || die "some targets have no grasp after $ROUNDS rounds, see $WORK/logs/04_select_$round.log"
-        echo "   some targets have no grasp yet: round $((round + 1))"
-        out="$folder/next_$round" from="$folder/next_$round/source" objects="$folder/next_$round/objects"
-    done
+    (( DRY )) || [[ -x "$DEXONOMY_PYTHON" ]] || die "no Python at $DEXONOMY_PYTHON; install Dexonomy and set DEXONOMY_PYTHON"
+    local program=scripts/kestrel/grasps/make_grasps.py
+    if [[ ! -d "$WORK/pieces" ]]; then
+        clean "$WORK/pieces.partial"
+        py 04_split "$program" split "$GRASPS" "$WORK/pieces.partial" --pieces "$GPUS" --sizes "$SIZES"
+        move "$WORK/pieces.partial" "$WORK/pieces"
+    fi
+    everywhere 04_grasps --per-gpu 1 -- "$program" work "$WORK/pieces" --assets "$OBJECTS" --dexonomy "$DEXONOMY" \
+        --python "$DEXONOMY_PYTHON" --rounds "$ROUNDS" --workers "{cpus}"
+    py 04_join "$program" join "$WORK/pieces" "$WORK/grasps"
 }
 
 step_5() {

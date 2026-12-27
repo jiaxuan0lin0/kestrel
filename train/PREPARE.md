@@ -5,8 +5,8 @@ on our data you need none of this: [download it](README.md#2-data).
 
 ```bash
 export KESTREL_DATA=<new directory>          # not the directory of the downloaded training data
-train/setup.sh --source --repo <data repository>    # the source files and Dexonomy
-train/prepare.sh --name my_set                # all steps, on all GPUs; finished steps are skipped
+train/setup.sh --source --dexonomy --repo <data repository>
+train/prepare.sh --name my_set --grasps <folder>    # all steps, on all GPUs; finished steps are skipped
 train/launch.sh --name first --updates 70000 -- --target-set my_set_restmodes
 ```
 
@@ -23,7 +23,7 @@ runs on all GPUs or CPUs of all nodes of the job; the nodes may have different n
 | 1 | Robot model | in git | - | [assets](../assets/README.md#build-the-robot-again) |
 | 2 | Object models with prop masses, at every size, and their distance grids | `objects/` | 20 min on 12 CPUs | [objects and target sets](../scripts/kestrel/targets/basic/README.md) |
 | 3 | Shape codes in 1,024 frames per object, for all sizes | `shape/shape_orientations.pt` | 8 min, 1 GPU | [shape encoder](shape_encoder/README.md) |
-| 4 | Target grasps that hold in this simulation | `prepare/my_set/grasps/` | 25 s per grasp and CPU, then 1 GPU | [target grasps](../scripts/kestrel/grasps/README.md) |
+| 4 | Target grasps that hold in this simulation | `prepare/my_set/grasps/` | 25 s per grasp and CPU, all GPUs | [target grasps](../scripts/kestrel/grasps/README.md) |
 | 5 | Resting poses of the objects | `objects/rest_poses.npz` | 2 min per 250 objects and GPU | [physics tables](../scripts/kestrel/newton_producers/README.md) |
 | 6 | Target sets: grasps, and grasps on every resting pose | `target_sets/` | 1 min | [objects and target sets](../scripts/kestrel/targets/basic/README.md) |
 | 7 | Settled poses on the table | `tables/<digest>/` | 3 min per 250 objects and GPU | [physics tables](../scripts/kestrel/newton_producers/README.md) |
@@ -48,13 +48,14 @@ with the object.
 
 ## What you need first
 
-`train/setup.sh --source` installs and downloads all of it, except `g++` (step 11):
+`train/setup.sh --source --dexonomy` installs and downloads all of it, except `g++` (step 11):
 
 - The environment of [train/README.md](README.md#1-install), with one more package for step 11:
   `uv sync --extra cu130 --extra detour`.
-- Dexonomy for step 4, the submodule `third_party/Dexonomy` with its own environment. To use another one, set
-  `DEXONOMY_PYTHON` to its Python.
-- The source data, 103 MB (`source_manifest.txt`):
+- Dexonomy for step 4, the submodule `third_party/Dexonomy` with its own environment. Only grasps of your own need it: ours are
+  already fitted and tested, and step 4 takes them as they are. To use another environment, set `DEXONOMY_PYTHON` to its Python.
+- The source data, 103 MB (`source_manifest.txt`). `--prepared` instead of `--source` also downloads the finished steps of our set
+  `tabletop`; `train/prepare.sh --name tabletop` then makes the rest:
 
 | In `$KESTREL_DATA` | Contents | Used by step |
 | --- | --- | --- |
@@ -68,6 +69,8 @@ with the object.
 - **Other grasps on our objects** work without a change of the code. They may cover only some of the objects.
 - **Other objects** do not. Steps 2 and 6 check the object library against our mesh repairs and prop masses, and the step from
   a bare mesh to the first USD is not in this repository.
+- **Disk**: steps 11 and 12 need about 600 GB in `$KESTREL_DATA/prepare` for all 1,000 objects: 320 GB of detour labels and a
+  packed copy of 260 GB. Both can be deleted after step 12.
 - **All steps ran in one job on four objects with two grasps each**, and a short training on the result. Not yet on all
   objects. Each step was also compared with our published files where that was possible; the pages say how.
 - **The published tables cannot be made again exactly.** Their grasps come from several search rounds with older programs, and

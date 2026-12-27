@@ -66,6 +66,14 @@ def test_the_example_manifest_names_exactly_the_files_of_the_example_set():
     assert fetch_data.compare(files, fetch_data.DATA_ROOT, content=True) == ([], [])
 
 
+def test_the_prepared_data_contain_the_sources():
+    sources, prepared = (set(fetch_data.read_manifest(manifest)) for manifest in (
+        fetch_data.SOURCE_MANIFEST, fetch_data.PREPARED_MANIFEST))
+    assert sources < prepared
+    folders = {file.path.split("/")[0] for file in prepared - sources}
+    assert folders == {"objects", "object_geometry", "prepare", "shape", "tables", "target_sets"}
+
+
 def test_the_source_manifest_holds_every_source_and_nothing_else():
     names = [file.path for file in fetch_data.read_manifest(fetch_data.SOURCE_MANIFEST)]
     prefixes = [pattern.removesuffix("**/*") for pattern in fetch_data.SOURCES]

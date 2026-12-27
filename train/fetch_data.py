@@ -3,10 +3,11 @@
     python train/fetch_data.py --repo OWNER/NAME              download what is missing, then check every file
     python train/fetch_data.py --repo OWNER/NAME --example    only the example target set (23 MB): try the installation
     python train/fetch_data.py --repo OWNER/NAME --source     only what train/prepare.sh makes the training data from
+    python train/fetch_data.py --repo OWNER/NAME --prepared   the same with the finished steps of our target set tabletop
     python train/fetch_data.py                                check only
 
 OWNER/NAME is a dataset repository on Hugging Face. The files go to the data directory: KESTREL_DATA, or data/ in this
-repository. A manifest (data_, example_ or source_manifest.txt) holds the sha256, size and path of every file, so the
+repository. A manifest (data_, example_, source_ or prepared_manifest.txt) holds the sha256, size and path of every file, so the
 content is fixed whatever the revision.
 An existing file that differs from it is reported, never overwritten.
 """
@@ -28,11 +29,16 @@ from manipulation.tasks.kestrel.core.data_root import DATA_ROOT, ENVIRONMENT  # 
 MANIFEST = Path(__file__).with_name("data_manifest.txt")
 EXAMPLE_MANIFEST = Path(__file__).with_name("example_manifest.txt")
 SOURCE_MANIFEST = Path(__file__).with_name("source_manifest.txt")
+PREPARED_MANIFEST = Path(__file__).with_name("prepared_manifest.txt")
 # The original object library, the surface points of its objects, the source grasps, and the objects' shape codes, which
 # replace step 3.
 SOURCES = ("datasets/object_library/**/*", "datasets/object_surface_points/point_token_table.npz",
            "datasets/source_grasps/shard_000.npz", "datasets/source_grasps/meta.json",
-           "shape/frozen_shape_encoder_v3.pt")
+           "datasets/source_grasps/tested.csv", "shape/frozen_shape_encoder_v3.pt")
+# The results of the finished steps of the target set tabletop (train/prepare.sh --name tabletop --list).
+PREPARED = ("objects/*.*", "objects/geometry/*", "objects/usd/**/*", "object_geometry/**/*", "shape/shape_orientations.pt",
+            "target_sets/tabletop*", "target_sets/tabletop*/*", "prepare/tabletop/targets.json",
+            "prepare/tabletop/grasps/**/*", "tables/e7fced454dff/**/*")
 # The default target set's derived tables.
 TABLES = ("settled_poses.npz", "arm_start_columns.npz", "arm_grasp_height_columns.npz", "reference_contacts.json",
           "reference_contact_patches.npz", "hand_tip_way_table.npz")
@@ -119,10 +125,15 @@ def example_files() -> list[str]:
     return sorted(path.relative_to(DATA_ROOT).as_posix() for path in folder.rglob("*") if path.is_file())
 
 
-def source_files() -> list[str]:
+def source_files(patterns=SOURCES) -> list[str]:
     """What train/prepare.sh starts from (its manifest's paths)."""
-    paths = [path for pattern in SOURCES for path in DATA_ROOT.glob(pattern)]
+    paths = {path for pattern in patterns for path in DATA_ROOT.glob(pattern)}
     return sorted(path.relative_to(DATA_ROOT).as_posix() for path in paths if path.is_file())
+
+
+def prepared_files() -> list[str]:
+    """The same with the results of the finished steps of our set."""
+    return source_files((*SOURCES, *PREPARED))
 
 
 def write_manifest(manifest: Path, names: list[str]) -> None:
@@ -144,11 +155,13 @@ def main() -> None:
     part = parser.add_mutually_exclusive_group()
     part.add_argument("--example", action="store_true", help="only the example target set")
     part.add_argument("--source", action="store_true", help="only the files that train/prepare.sh starts from")
+    part.add_argument("--prepared", action="store_true", help="these and the finished steps of our set tabletop")
     parser.add_argument("--write-manifest", action="store_true",
                         help="for maintainers: write the manifest from this machine's data directory")
     args = parser.parse_args()
     manifest, names = ((EXAMPLE_MANIFEST, example_files) if args.example else
-                       (SOURCE_MANIFEST, source_files) if args.source else (MANIFEST, training_files))
+                       (SOURCE_MANIFEST, source_files) if args.source else
+                       (PREPARED_MANIFEST, prepared_files) if args.prepared else (MANIFEST, training_files))
     if args.write_manifest:
         write_manifest(manifest, names())
     else:

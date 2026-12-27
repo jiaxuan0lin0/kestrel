@@ -10,14 +10,17 @@ train/prepare.sh --name my_set --only 4 --grasps <folder with shard_000.npz and 
 
 The result is `prepare/my_set/grasps/dataset/`, one grasp for every row of the source folder, in the same order.
 
+[`make_grasps.py`](make_grasps.py) divides the objects over all GPUs of all nodes of a Slurm job. For its objects, each GPU runs:
+
 | Part | Program | Runs on |
 | --- | --- | --- |
-| Export the objects and the conditions of the training | `export_dexonomy_inputs.py` | 1 GPU |
-| Search many candidates around every source grasp | `dexonomy.realistic.refine` in `third_party/Dexonomy` | all CPU cores |
-| Test the candidates in Newton and choose | `select_grasps.py` | 1 GPU |
+| Export the objects and the conditions of the training | `export_dexonomy_inputs.py` | its GPU |
+| Search many candidates around every source grasp | `dexonomy.realistic.refine` in `third_party/Dexonomy` | its share of the CPUs |
+| Test the candidates in Newton and choose | `select_grasps.py` | its GPU |
 
 If some targets have no good candidate, the search runs again for these targets only, with another seed. `--rounds` limits the
-number of rounds. A round needs about 70 seconds of one CPU for each of its targets. The refinement itself is described in Dexonomy's `docs/REFINEMENT.md`.
+number of rounds. A round needs about 25 seconds of one CPU for each of its targets. The refinement itself is described in
+Dexonomy's `docs/REFINEMENT.md`.
 
 ## What a chosen grasp has passed
 
@@ -34,13 +37,13 @@ The tests use the mass and the friction without randomisation. They say nothing 
 
 ## Files
 
-| In `prepare/my_set/grasps/` | Contents |
+| In `prepare/my_set/` | Contents |
 | --- | --- |
-| `dataset/` | The grasps with contacts and feed-forward torques; input of step 6 |
-| `report.csv` | One line per target: how many candidates were tested, how far the palm moved, clearances |
-| `evidence.npz` | Every measurement of the chosen grasps, the limits, the settings and the seed |
-| `state.npz` | Results of all tested candidates; a rerun continues from here |
-| `next_<n>/` | The targets of round n + 1, as a source folder for Dexonomy |
+| `grasps/dataset/` | The grasps with contacts and feed-forward torques; input of step 6. As `--grasps` of another set it is taken as it is |
+| `grasps/report.csv` | One line per target: how many candidates were tested, how far the palm moved, clearances |
+| `pieces/<n>/selected/evidence.npz` | Every measurement of the chosen grasps of one piece, the limits, the settings and the seed |
+| `pieces/<n>/selected/state.npz` | Results of all tested candidates; a rerun continues from here |
+| `pieces/<n>/selected/next_<k>/` | The targets of round k + 1, as a source folder for Dexonomy |
 
 ## Check an existing set
 

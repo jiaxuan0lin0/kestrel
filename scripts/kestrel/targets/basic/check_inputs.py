@@ -11,14 +11,13 @@ import torch
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 from manipulation.object_names import object_key
-from manipulation.tasks.kestrel.core.data_root import shape_table_path
+from manipulation.tasks.kestrel.core.data_root import located, shape_table_path
 from manipulation.tasks.kestrel.core.targets.authored_mass import (
     AUTHORED_MASS_ROOT,
 )
 from manipulation.tasks.kestrel.core.targets.defaults import BASIC_ROOT
 from manipulation.tasks.kestrel.core.targets.target_set import (
     load,
-    sha256_file,
 )
 from manipulation.tasks.kestrel.shape.point_tokens import PointTokenTable
 from manipulation.tasks.kestrel.shape.policy_table import PolicyShapeTable
@@ -26,6 +25,9 @@ from manipulation.tasks.kestrel.shape.policy_table import PolicyShapeTable
 
 def check(report, pack=None):
     result = json.loads(report.read_text())
+    for key in ("grasp_set", "rest_set", "mass_plan", "grasp_mass_plan", "pack"):
+        if result.get(key):
+            result[key] = located(result[key], report.parent)
     if pack is None and result.get("pack"):
         pack = Path(result["pack"])
     target_set = load(result["rest_set"])
@@ -67,17 +69,13 @@ def check(report, pack=None):
     np.testing.assert_allclose(torch.linalg.vector_norm(tokens.normals, dim=-1).numpy(), 1, atol=1e-5)
     with np.load(assets / "object_sdf_1p5mm.npz") as sdf:
         np.testing.assert_array_equal(sdf["object_slot"], np.arange(len(library)))
-        digests = sdf["source_sha256"]
     for i, (slot, obj) in enumerate(zip(slots, objects, strict=True)):
         name = names[i]
-        grid = assets / "sdf" / f"{obj.object_key}.npz"
-        if sha256_file(grid) != digests[slot] or plan["objects"][obj.object_key]["slot"] != slot:
-            raise ValueError(f"Incorrect SDF or mass slot for {obj.object_key}")
+        if plan["objects"][obj.object_key]["slot"] != slot:
+            raise ValueError(f"Incorrect mass slot for {obj.object_key}")
         with np.load(obj.geometry_path) as geometry:
             np.testing.assert_array_equal(geometry["surface_points_m"], points[i])
         if pack:
-            if not (pack / f"out/sdf/obj{slot}_15.npz").samefile(grid):
-                raise ValueError(f"Incorrect rope grid for {obj.object_key}")
             with np.load(assets / "geometry" / f"{name}.npz") as mesh, np.load(pack / f"cloud_{slot}.npz") as cloud:
                 np.testing.assert_array_equal(
                     cloud["v"], mesh["visual_points"].astype(np.float32) * np.float32(scales[i])

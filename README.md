@@ -8,17 +8,16 @@ Linux, an NVIDIA GPU with driver 580 or newer, and [uv](https://docs.astral.sh/u
 
 ```bash
 git clone https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
-train/setup.sh --repo <data repository> --example     # the environment and a small example set
 ```
 
 ## Train
 
 ```bash
-train/launch.sh --name smoke --updates 2 --envs 64 --gpus 1 -- --target-set example     # a first try
-sbatch train/job.sbatch                                                                 # the full training under Slurm
+hf auth login             # once: the data repository is private
+sbatch train/job.sbatch   # installs, downloads the data, computes the missing tables, trains
 ```
 
-Set the nodes, GPUs, time and data repository at the top of [train/job.sbatch](train/job.sbatch).
+Set the nodes, GPUs and time at the top of [train/job.sbatch](train/job.sbatch). Without Slurm: [train/README.md](train/README.md).
 
 | You want to | Read |
 | --- | --- |
@@ -27,4 +26,4 @@ Set the nodes, GPUs, time and data repository at the top of [train/job.sbatch](t
 | Watch a run, change settings, play a checkpoint | [docs/TRAINING.md](docs/TRAINING.md) |
 | Know what the data files are | [docs/DATA.md](docs/DATA.md) |
 
-Please do not pass this repository on. Sources and licences of the parts by others: [assets/README.md](assets/README.md).
+Sources and licences of the parts by others: [assets/README.md](assets/README.md).

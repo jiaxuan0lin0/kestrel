@@ -6,7 +6,7 @@ from the repository root:
 ```bash
 uv sync --extra cu130
 source .venv/bin/activate
-python train/fetch_data.py --repo <data repository>
+python train/fetch_data.py --prepared --repo GayunLam/grasp-pose
 python train/check_environment.py
 ```
 

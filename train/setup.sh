@@ -6,13 +6,15 @@ set -euo pipefail
 
 usage() {
     cat <<'TEXT'
-Usage: train/setup.sh [--repo OWNER/NAME] [--example | --source]
+Usage: train/setup.sh [--repo OWNER/NAME] [--example | --source | --prepared] [--dexonomy]
 
   --repo OWNER/NAME  Hugging Face dataset repository of the training data. Without it the data must be there already.
   --example          Only the small example target set.
   --source           Not the training data but what train/prepare.sh makes it from, and the programs for that.
+  --prepared         The same with the finished steps of our target set tabletop.
+  --dexonomy         Also Dexonomy, which only new target grasps need (step 4 of train/prepare.sh).
 
-Environment: <repository>/.venv, or the Python in KESTREL_PYTHON, which is then left as it is; with --source also
+Environment: <repository>/.venv, or the Python in KESTREL_PYTHON, which is then left as it is; with --dexonomy also
              third_party/Dexonomy/.venv, or the Python in DEXONOMY_PYTHON.
 Data:        $KESTREL_DATA (default: <repository>/data).
 TEXT
@@ -23,12 +25,13 @@ die() { echo "setup.sh: $*" >&2; exit 2; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UV_VERSION=0.12.18  # installed only where there is no uv
 RUST_VERSION="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$ROOT/native/rust-toolchain.toml")"  # only where there is no rustup
-SOURCE=0 fetch=()
+SOURCE=0 DEXONOMY=0 fetch=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --repo) [[ $# -ge 2 ]] || die "--repo needs a value"; fetch+=(--repo "$2"); shift 2 ;;
         --example) fetch+=(--example); shift ;;
-        --source) SOURCE=1; fetch+=(--source); shift ;;
+        --source|--prepared) SOURCE=1; fetch+=("$1"); shift ;;
+        --dexonomy) DEXONOMY=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "unknown option $1" ;;
     esac
@@ -73,4 +76,5 @@ if [[ -z "${KESTREL_PYTHON:-}" ]]; then
         locked "${extras[@]}" || die "the installed environment is not the one of uv.lock"
     fi
 fi
+(( DEXONOMY == 0 )) || [[ -n "${DEXONOMY_PYTHON:-}" ]] || die "new target grasps need DEXONOMY_PYTHON, the Python of a grasp optimiser"
 "${KESTREL_PYTHON:-$ROOT/.venv/bin/python}" train/fetch_data.py "${fetch[@]}"

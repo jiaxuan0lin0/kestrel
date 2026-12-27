@@ -11,9 +11,10 @@
 # The second form takes 45 GPUs wherever they are free on 8 nodes, e.g. 5 on one and 6 on another.
 #
 #   --repo OWNER/NAME   where train/setup.sh downloads from; --example: only the example target set
-#   --make-data SET     download only the source files and make the target set SET from them with train/prepare.sh, on all
-#                       nodes, then train on it; --grasps DIR: from these grasps instead of ours,
-#                       --sizes "0.9 1 1.1": every object and grasp at these multiples of its base size
+#   --make-data SET     make the target set SET with train/prepare.sh on all nodes, then train on it. tabletop is ours:
+#                       its finished steps are downloaded and only the others run
+#   --grasps DIR        with --make-data: from these grasps instead of ours, fitted with Dexonomy
+#   --sizes "0.9 1 1.1" with --make-data: every object and grasp at these multiples of its base size
 #   --data-only         stop when the data is ready
 #   anything else       options of train/launch.sh; after --, of train/train.py
 #
@@ -46,7 +47,8 @@ while [[ $# -gt 0 ]]; do
             case "$1" in
                 --repo) setup+=("$1" "$2") ;;
                 --make-data) set="$2" ;;
-                --grasps|--sizes) prepare+=("$1" "$2") ;;
+                --grasps) prepare+=("$1" "$2"); setup+=(--dexonomy) ;;
+                --sizes) prepare+=("$1" "$2") ;;
                 --name) name="$2"; launch+=("$1" "$2") ;;
                 --envs) envs="$2"; launch+=("$1" "$2") ;;
             esac
@@ -59,7 +61,10 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$envs" =~ ^[1-9][0-9]*$ ]] || die "--envs needs a positive number"
 (( data_only )) || [[ -n "$name" ]] || die "--name NAME is missing"
-[[ -z "$set" ]] || { setup+=(--source); program=(--target-set "${set}_restmodes" "${program[@]}"); }
+if [[ -n "$set" ]]; then
+    (( ${#prepare[@]} )) && setup+=(--source) || setup+=(--prepared)
+    program=(--target-set "${set}_restmodes" "${program[@]}")
+fi
 
 newest() { "$PYTHON" -I "$ROOT/train/find_checkpoint.py" "$KESTREL_RUNS/$name"; }
 progress() {  # what a start has to change for the job to continue

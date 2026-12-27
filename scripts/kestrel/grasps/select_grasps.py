@@ -52,20 +52,19 @@ import measure_contacts as mc  # noqa: E402
 import producer_scene as ps  # noqa: E402
 from derive_arm_starts import tool_object_distances, tool_pieces_palm  # noqa: E402
 from export_dexonomy_inputs import export_objects  # noqa: E402
+from make_grasps import OBJECT_ARRAYS, TARGETS_LEFT, take_rows  # noqa: E402
 
 from manipulation.h22_joint_limits import h22_joint_limits_rad  # noqa: E402
 
 # Two grasps of one object are nearly equal when all three differences are below these.
 NEAR_PALM_M, NEAR_TURN_RAD, NEAR_JOINT_RAD = 0.005, math.radians(5.0), 0.05
 CONTACT_TOLERANCE_M = CONTACT_MERGE_M = 0.002
-TARGETS_LEFT = 3  # exit code: some targets have no grasp yet
 TOOL_BATCH = 256
 SAVE_EVERY_S = 60.0
 # A candidate's state. CLEAR: it passed the geometry and waits for the holding test.
 NEW, CLEAR, GOOD, BAD_GEOMETRY, BAD_TOOL, BAD_HOLD, BAD_RETEST, BAD_REPEAT = range(8)
 STATE_NAMES = ("new", "clear", "good", "geometry", "tool", "hold", "retest", "repeat")
 FEEDFORWARDS = ("tau_qp", "tau_cells")
-OBJECT_ARRAYS = ("object_name", "points", "rest_quat_xyzw", "rest_height")
 ROW_ARRAYS = ("object_index", "obj_scale", "done")
 
 
@@ -434,7 +433,7 @@ def write_outputs(s: Selection, args) -> None:
               hand_qpos_grasp_rad=x[:, ht.HAND], hand_qpos_pregrasp_rad=c.pregrasp[k],
               palm_position_object_m=x[:, ht.PALM], palm_quaternion_object_xyzw=x[:, ht.QUAT],
               squeeze_joint_torque_nm=x[:, ht.TORQUE], reference_mass_kg=mass, **contacts)
-    keep = ("joint_names", "contact_links", "frame", "quaternion", "shards", "objects", "grasps", "entries")
+    keep = ("joint_names", "contact_links", "frame", "quaternion", "shards", "objects", "grasps", "entries", "sizes")
     meta = {key: source.meta[key] for key in keep if key in source.meta} | {
         "schema_version": 2, "dataset_name": args.output.name, "training_target_field": "hand_qpos_grasp_rad",
         "contacts": "measured at the stored grasp: every link point within 2 mm of the object, merged per link at 2 mm",
@@ -482,21 +481,7 @@ def write_next_round(s: Selection, missing: np.ndarray, args) -> None:
     source, number = s.source, len(args.candidates)
     folder = args.output / f"next_{number}"
     (folder / "source").mkdir(parents=True, exist_ok=True)
-    data = source.data
-    offset = data["contact_offset"].astype(np.int64)
-    entries = np.concatenate([np.arange(offset[t], offset[t + 1]) for t in missing])
-    out = {}
-    for key, value in data.items():
-        if key == "contact_offset":
-            out[key] = np.concatenate([[0], np.cumsum(np.diff(offset)[missing])]).astype(value.dtype)
-        elif key in ("contact_link", "contact_point_object_m", "contact_normal_object"):
-            out[key] = value[entries]
-        elif key in ("hand_qpos_grasp_rad", "hand_qpos_pregrasp_rad", "palm_position_object_m",
-                     "palm_quaternion_object_xyzw", "squeeze_joint_torque_nm", *ROW_ARRAYS):
-            out[key] = value[missing]
-        elif key in (*OBJECT_ARRAYS, "joint_names"):
-            out[key] = value
-    write_npz(folder / "source/shard_000.npz", **out, source_row=missing)
+    write_npz(folder / "source/shard_000.npz", **take_rows(source.data, missing), source_row=missing)
     (folder / "source/meta.json").write_text(json.dumps(source.meta | {"grasps": len(missing)}, indent=1))
     export_objects(folder / "source/shard_000.npz", source.assets, folder / "objects")
     used = [int(read_npz(file, ("seed",))["seed"]) for _, file in args.candidates]

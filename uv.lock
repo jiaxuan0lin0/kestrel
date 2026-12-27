@@ -398,7 +398,7 @@ name = "cuda-bindings"
 version = "13.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "cuda-pathfinder", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ce/67/5e7dba1ba576dd73da5dee894ca076ca5e959450dfff66d6d510a255d1f7/cuda_bindings-13.3.1-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:c7855c4868aabc0cfae28abbe83d56734bdfbd08f08fc234ac1912a12858bf49", size = 6025351, upload-time = "2026-05-29T23:11:49.685Z" },
@@ -423,37 +423,37 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cublas", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cuda-runtime", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cufft", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cufile", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cuda-cupti", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 curand = [
-    { name = "nvidia-curand", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-curand", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 cusolver = [
-    { name = "nvidia-cusolver", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cusolver", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cusparse", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cuda-nvrtc", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-nvtx", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 
 [[package]]
@@ -556,8 +556,8 @@ dependencies = [
     { name = "numpy-stl" },
     { name = "onnx" },
     { name = "onnxscript" },
-    { name = "open3d", version = "0.19.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "open3d", version = "0.20.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
+    { name = "open3d", version = "0.19.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "open3d", version = "0.20.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
     { name = "ovstorage" },
     { name = "packaging" },
     { name = "pillow" },
@@ -1750,7 +1750,7 @@ name = "nvidia-cudnn-cu13"
 version = "9.19.0.56"
 source = { registry = "https://pypi.nvidia.com/" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cublas", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 wheels = [
     { url = "https://pypi.nvidia.com/nvidia-cudnn-cu13/nvidia_cudnn_cu13-9.19.0.56-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:6ed29ffaee1176c612daf442e4dd6cfeb6a0caa43ddcbeb59da94953030b1be4" },
@@ -1762,7 +1762,7 @@ name = "nvidia-cufft"
 version = "12.0.0.61"
 source = { registry = "https://pypi.nvidia.com/" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 wheels = [
     { url = "https://pypi.nvidia.com/nvidia-cufft/nvidia_cufft-12.0.0.61-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2708c852ef8cd89d1d2068bdbece0aa188813a0c934db3779b9b1faa8442e5f5" },
@@ -1792,9 +1792,9 @@ name = "nvidia-cusolver"
 version = "12.0.4.66"
 source = { registry = "https://pypi.nvidia.com/" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
-    { name = "nvidia-cusparse", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
-    { name = "nvidia-nvjitlink", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-cublas", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
+    { name = "nvidia-cusparse", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 wheels = [
     { url = "https://pypi.nvidia.com/nvidia-cusolver/nvidia_cusolver-12.0.4.66-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:02c2457eaa9e39de20f880f4bd8820e6a1cfb9f9a34f820eb12a155aa5bc92d2" },
@@ -1806,7 +1806,7 @@ name = "nvidia-cusparse"
 version = "12.6.3.3"
 source = { registry = "https://pypi.nvidia.com/" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra == 'extra-8-kestrel-cu130' or extra != 'extra-8-kestrel-cpu'" },
+    { name = "nvidia-nvjitlink", marker = "extra == 'extra-7-kestrel-cu130' or extra != 'extra-7-kestrel-cpu'" },
 ]
 wheels = [
     { url = "https://pypi.nvidia.com/nvidia-cusparse/nvidia_cusparse-12.6.3.3-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:80bcc4662f23f1054ee334a15c72b8940402975e0eab63178fc7e670aa59472c" },
@@ -1928,20 +1928,20 @@ resolution-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "addict", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "configargparse", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "dash", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "flask", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "matplotlib", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "nbformat", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "pandas", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "pillow", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "pyquaternion", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "pyyaml", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "scikit-learn", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "tqdm", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "werkzeug", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
+    { name = "addict", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "configargparse", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "dash", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "flask", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "matplotlib", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "nbformat", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "pandas", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "pillow", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "pyquaternion", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "pyyaml", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "scikit-learn", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "tqdm", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "werkzeug", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2b/95/3723e5ade77c234a1650db11cbe59fe25c4f5af6c224f8ea22ff088bb36a/open3d-0.19.0-cp312-cp312-manylinux_2_31_x86_64.whl", hash = "sha256:01e4590dc2209040292ebe509542fbf2bf869ea60bcd9be7a3fe77b65bad3192", size = 447665185, upload-time = "2025-01-08T07:23:39.769Z" },
@@ -1955,13 +1955,13 @@ resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "configargparse", marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "dash", marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "flask", marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "ipywidgets", marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "nbformat", marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "numpy", marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "werkzeug", marker = "platform_machine != 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
+    { name = "configargparse", marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "dash", marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "flask", marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "ipywidgets", marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "nbformat", marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "numpy", marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "werkzeug", marker = "platform_machine != 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fb/3d/00ad8495560dbaca74e3fddf2c5187a799578387bc08a387641af3c6455a/open3d-0.20.0-cp312-cp312-manylinux_2_35_aarch64.whl", hash = "sha256:4acfb34e2841dfac9f5a8681eca01abe4c219da5657e8cac4e2d0d88c70135b8", size = 48462058, upload-time = "2026-09-16T21:17:06.764Z" },
@@ -2000,8 +2000,8 @@ name = "pandas"
 version = "3.0.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "python-dateutil", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
+    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "python-dateutil", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/be/4f/5f3422a2afec5ffc46308b79e53291365a93748b498ac2e58bead0197916/pandas-3.0.5.tar.gz", hash = "sha256:dca3734d6ab7c906e6730f0788b0a1dbb9f2467731f9711f77995c8e9d62d712", size = 4658219, upload-time = "2026-07-22T22:19:28.819Z" }
 wheels = [
@@ -2271,7 +2271,7 @@ name = "pyquaternion"
 version = "0.9.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
+    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7d/0d/3d092aa20efaedacb89c3221a92c6491be5b28f618a2c36b52b53e7446c2/pyquaternion-0.9.9.tar.gz", hash = "sha256:b1f61af219cb2fe966b5fb79a192124f2e63a3f7a777ac3cadf2957b1a81bea8", size = 15530, upload-time = "2020-10-05T01:31:30.327Z" }
 wheels = [
@@ -2445,12 +2445,12 @@ dependencies = [
     { name = "onnx" },
     { name = "onnxscript" },
     { name = "tensordict" },
-    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "torch", version = "2.11.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "torchvision", version = "0.26.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "torchvision", version = "0.26.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "torchvision", version = "0.26.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-8-kestrel-cu130'" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "torch", version = "2.11.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "torchvision", version = "0.26.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "torchvision", version = "0.26.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "torchvision", version = "0.26.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-7-kestrel-cu130'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d5/23/dae404688e571e73662b7754ab2a8bddcc48f625c338b7f55576ad528653/rsl_rl_lib-5.0.1.tar.gz", hash = "sha256:b6e1fce8f4481c6118d53c7b03b80c8070d0a1edd3df3efbec5e5e6ff7c92132", size = 58623, upload-time = "2026-03-04T08:19:49.671Z" }
 wheels = [
@@ -2486,11 +2486,11 @@ name = "scikit-learn"
 version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "joblib", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "narwhals", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "scipy", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
-    { name = "threadpoolctl", marker = "platform_machine == 'x86_64' or (extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130')" },
+    { name = "joblib", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "narwhals", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "numpy", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "scipy", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
+    { name = "threadpoolctl", marker = "platform_machine == 'x86_64' or (extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fa/6f/37092bdb25f712817231799fc5674d8e704066a8a70c1d2d40517e18b4ab/scikit_learn-1.9.0.tar.gz", hash = "sha256:8833266989d3a5110178a9fae30783675460724d0e1efb13b14901d2c660c557", size = 7750767, upload-time = "2026-06-02T11:54:32.706Z" }
 wheels = [
@@ -2640,9 +2640,9 @@ dependencies = [
     { name = "cloudpickle" },
     { name = "numpy" },
     { name = "pyvers" },
-    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "torch", version = "2.11.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-8-kestrel-cu130'" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "torch", version = "2.11.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-7-kestrel-cu130'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4c/5b/52596bd48566604b819326808377342dc4fce8785889a391586a90aa8fdf/tensordict-0.15.7-py3-none-any.whl", hash = "sha256:3673154298ebb9c8b81c6765dad2b9505a50cb093cf84442ee5ae26e186afb3c", size = 888425, upload-time = "2026-12-10T13:48:23.639Z" },
@@ -2693,20 +2693,20 @@ resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "cuda-bindings", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "filelock", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "fsspec", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "jinja2", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "networkx", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "nvidia-cudnn-cu13", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "nvidia-cusparselt-cu13", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "nvidia-nccl-cu13", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "nvidia-nvshmem-cu13", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "setuptools", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "sympy", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "triton", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "typing-extensions", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
+    { name = "cuda-bindings", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "filelock", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "fsspec", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "jinja2", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "networkx", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "nvidia-cudnn-cu13", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "nvidia-cusparselt-cu13", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "nvidia-nccl-cu13", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "nvidia-nvshmem-cu13", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "setuptools", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "sympy", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "triton", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "typing-extensions", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/13/16/42e5915ebe4868caa6bac83a8ed59db57f12e9a61b7d749d584776ed53d5/torch-2.11.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:f99924682ef0aa6a4ab3b1b76f40dc6e273fca09f367d15a524266db100a723f", size = 419731115, upload-time = "2026-03-23T18:11:06.944Z" },
@@ -2722,13 +2722,13 @@ resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "filelock", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "fsspec", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "jinja2", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "networkx", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "setuptools", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "sympy", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "typing-extensions", marker = "extra == 'extra-8-kestrel-cpu'" },
+    { name = "filelock", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "fsspec", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "jinja2", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "networkx", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "setuptools", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "sympy", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "typing-extensions", marker = "extra == 'extra-7-kestrel-cpu'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:70ecb2659af6373b7c5336e692e665605b0201ea21ff51aaea47e1d75ea6b5aa", upload-time = "2026-04-28T00:06:14Z" },
@@ -2744,20 +2744,20 @@ resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "cuda-bindings", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "filelock", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "fsspec", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "jinja2", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "networkx", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "nvidia-cudnn-cu13", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "nvidia-cusparselt-cu13", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "nvidia-nccl-cu13", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "nvidia-nvshmem-cu13", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "setuptools", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "sympy", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "triton", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "typing-extensions", marker = "extra == 'extra-8-kestrel-cu130'" },
+    { name = "cuda-bindings", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "curand", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "filelock", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "fsspec", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "jinja2", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "networkx", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "nvidia-cudnn-cu13", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "nvidia-cusparselt-cu13", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "nvidia-nccl-cu13", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "nvidia-nvshmem-cu13", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "setuptools", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "sympy", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "triton", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "typing-extensions", marker = "extra == 'extra-7-kestrel-cu130'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cu130/torch-2.11.0%2Bcu130-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:252f237d417fac3ba59b1635815c1f035a8241f2af038f2c076ed430932d89f1", upload-time = "2026-04-27T20:01:46Z" },
@@ -2773,9 +2773,9 @@ resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "numpy", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "pillow", marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
-    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-kestrel-cpu' and extra == 'extra-8-kestrel-cu130') or (extra != 'extra-8-kestrel-cpu' and extra != 'extra-8-kestrel-cu130')" },
+    { name = "numpy", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "pillow", marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-7-kestrel-cpu' and extra == 'extra-7-kestrel-cu130') or (extra != 'extra-7-kestrel-cpu' and extra != 'extra-7-kestrel-cu130')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f4/ec/5c31c92c08b65662fe9604a4067ae8232582805949f11ddc042cebe818ed/torchvision-0.26.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:406557718e62fdf10f5706e88d8a5ec000f872da913bf629aab9297622585547", size = 7767944, upload-time = "2026-03-23T18:12:42.805Z" },
@@ -2791,9 +2791,9 @@ resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "numpy", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "pillow", marker = "extra == 'extra-8-kestrel-cpu'" },
-    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-8-kestrel-cpu'" },
+    { name = "numpy", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "pillow", marker = "extra == 'extra-7-kestrel-cpu'" },
+    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-7-kestrel-cpu'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.26.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:17f0b542331fc94230b4214c6d123f038af7330fd81019608c0d2402f3bc3079", upload-time = "2026-03-23T15:36:09Z" },
@@ -2809,9 +2809,9 @@ resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "numpy", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "pillow", marker = "extra == 'extra-8-kestrel-cu130'" },
-    { name = "torch", version = "2.11.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-8-kestrel-cu130'" },
+    { name = "numpy", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "pillow", marker = "extra == 'extra-7-kestrel-cu130'" },
+    { name = "torch", version = "2.11.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "extra == 'extra-7-kestrel-cu130'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cu130/torchvision-0.26.0%2Bcu130-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:e2b39db78be674ee4ce7e921f54b70e5c281594c9267d981c061684ed38df936", upload-time = "2026-03-23T15:36:26Z" },

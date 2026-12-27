@@ -217,7 +217,8 @@ def export_frozen_encoder(checkpoint: Path, dataset: Path, output: Path, *, min_
                     "radius_unit": radius, "centroid_unit": centroid},
         "dataset": {"canonical_sha256": manifest["canonical_sha256"], "shapes_npz_sha256": manifest["shapes_npz_sha256"],
                     "config": manifest["config"]},
-        "pretrain_config": state["config"],
+        # the folders by name only: the file is published
+        "pretrain_config": config | {k: Path(config[k]).name for k in ("dataset", "output")},
         "summary": summary,
     }, output)
     (output.with_suffix(".json")).write_text(json.dumps(summary, indent=2) + "\n")

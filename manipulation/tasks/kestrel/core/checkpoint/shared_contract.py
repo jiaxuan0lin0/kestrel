@@ -175,9 +175,6 @@ def checkpoint_sha256(path: str | Path) -> str:
 _RESET_RANDOMIZATION_RANGES = ("object_xy_offset_m", "hand_xy_offset_m", "hand_tilt_limit_rad")
 
 
-BASE_ACTUATION_KIND = "virtual_base_delta_pose_ik_pd"
-
-
 ARM_ACTUATION_KIND = "fr3_l_bracket_joint_delta_held_target_implicit_joint_pd"
 
 
@@ -186,7 +183,6 @@ def arm_actuation_contract(env_cfg) -> dict:
     randomization, the joint-delta command, the reset starts, and the cell (box table, out-of-bounds)."""
     from manipulation.robots import fr3_h22_geometry as geometry
     from manipulation.robots.fr3_h22_cfg import FR3_BASE_POSITION_M, FR3_HOME_JOINT_POS_RAD
-    from manipulation.robots.h22_floating_cfg import H22_HAND_CONTACT
     from ..mdp import arm_reset
     from ..mdp.arm_reset import ARM_HOME_NOISE_RAD, ARM_START_KIND
     from ..mdp.arm_grasp_heights import ARM_GRASP_HEIGHT_KIND
@@ -204,17 +200,14 @@ def arm_actuation_contract(env_cfg) -> dict:
     bounds = env_cfg.terminations.object_out_of_bounds.params
     usd = geometry.HAND_MOUNT.usd
     mount = {"name": geometry.HAND_MOUNT.name, "rotation": rotation.round(9).tolist(),
-             "translation_m": translation.round(9).tolist()}
-    if geometry.HAND_MOUNT.adapter is not None:
-        # The machined adapter's colliders and mass properties (the composed USD is built from them).
-        mount["adapter"] = {"file": geometry.HAND_MOUNT.adapter,
-                            "sha256": checkpoint_sha256(geometry.PROJECT_ROOT / geometry.HAND_MOUNT.adapter),
-                            "mass_kg": round(geometry.bracket_mass_properties()[0], 9)}
+             "translation_m": translation.round(9).tolist(),
+             # The bracket's colliders and mass properties (the composed USD is built from them).
+             "adapter": {"file": geometry.HAND_MOUNT.adapter,
+                         "sha256": checkpoint_sha256(geometry.PROJECT_ROOT / geometry.HAND_MOUNT.adapter),
+                         "mass_kg": round(geometry.bracket_mass_properties()[0], 9)}}
     return {
         "kind": ARM_ACTUATION_KIND,
         "robot": {"arm": "franka_fr3", "usd": usd, "usd_sha256": checkpoint_sha256(geometry.PROJECT_ROOT / usd),
-                  # The hand's colliders and contact materials (the composed USD references the hand's layers).
-                  "hand_contact": dict(H22_HAND_CONTACT),
                   "joint_limits_rad": [list(limit) for limit in geometry.FR3_JOINT_LIMITS_RAD],
                   "joint_parent_position_m": [list(p) for p in geometry.FR3_JOINT_PARENT_POSITION_M],
                   "joint_parent_rot_wxyz": [list(q) for q in geometry.FR3_JOINT_PARENT_ROT_WXYZ],
@@ -276,33 +269,6 @@ def arm_actuation_contract(env_cfg) -> dict:
                  "out_of_bounds_y_m": list(bounds["workspace_y_bounds_m"]),
                  "out_of_bounds_minimum_center_z_m": float(bounds["minimum_center_z_m"])},
     }
-
-
-def base_actuation_contract(env_cfg) -> dict:
-    from ..mdp.random_open_hand import VIRTUAL_ROTATION_LIMIT_RAD
-
-    if hasattr(env_cfg.actions, "arm"):
-        return arm_actuation_contract(env_cfg)
-    controller = env_cfg.actions.base.controller
-
-    def drive(name: str) -> dict:
-        actuator = env_cfg.scene.robot.actuators[name]
-        return {"stiffness": float(actuator.stiffness), "damping": float(actuator.damping),
-                "velocity_limit": float(actuator.joint_velocity_limit), "effort_limit": float(actuator.joint_effort_limit),
-                "armature": float(actuator.armature)}
-
-    # The speed limits; the per-step limits are the speeds times the configured control step, which the base action
-    # term requires to be the environment's (BaseDeltaPoseAction).
-    translation_speed = controller.max_translational_velocity_m_s * controller.translational_limit_fraction
-    rotation_speed = controller.max_rotational_velocity_rad_s * controller.rotational_limit_fraction
-    contract = {"kind": BASE_ACTUATION_KIND,
-                "control_dt_s": float(controller.control_dt),
-                "translation_speed_m_s": float(translation_speed), "rotation_speed_rad_s": float(rotation_speed),
-                "translation_step_m": float(translation_speed * controller.control_dt),
-                "rotation_step_rad": float(rotation_speed * controller.control_dt),
-                "rotation_joint_limit_rad": VIRTUAL_ROTATION_LIMIT_RAD,
-                "translation": drive("floating_translation"), "rotation": drive("floating_rotation")}
-    return contract
 
 
 CONTROL_RATE_KIND = "decimated_physics_ticks_gamma_per_control_step"
@@ -647,7 +613,7 @@ def shared_contract(runner) -> Built:
                                     state, coupled_side_soft_limits=env.cfg.actions.hand.coupled_side_soft_limits),
                                 "feedforward": hand_feedforward_contract(state),
                                 "feedforward_scales": hand_feedforward_scales_contract(env)},
-             "base_actuation": base_actuation_contract(env.cfg),
+             "base_actuation": arm_actuation_contract(env.cfg),
              "sensor_model": sensor_model_contract(env.cfg.actions.sensors, env.physics_dt),
              "object_mass": object_density_contract(env.cfg),
              "friction": friction_contract(env.cfg),
@@ -673,7 +639,7 @@ def shared_contract(runner) -> Built:
                     "hand_actuation.stops": "env.actions.hand",
                     "hand_actuation.feedforward": "env.actions.hand (bounded feed-forward accumulator)",
                     "hand_actuation.feedforward_scales": "env.actions.hand.controller; env.scene.robot.actuators",
-                    "base_actuation": "env.actions.base / env.actions.arm; env.scene.robot; "
+                    "base_actuation": "env.actions.arm; env.scene.robot; "
                                       "env.terminations.object_out_of_bounds",
                     "sensor_model": "env.actions.sensors",
                     "object_mass": "env.events.object_density; TargetSet volume_m3 and authored mass properties",
@@ -788,4 +754,4 @@ def contract_diff(saved: dict, live: dict, sources: Mapping[str, str], *, skip: 
 
 
 __all__ = ['ARM_ACTUATION_KIND', 'arm_actuation_contract', 'ACTION_DISTRIBUTION_CLASS', 'Built', 'CATALOG_ENTRIES',
-           'catalog_by_object', 'playback_catalog_diff', 'SELECTION_DIGESTS', 'CONTROL_RATE_KIND','apply_hand_feedforward_observation_groups', 'base_actuation_contract', 'checkpoint_sha256', 'contract_diff', 'control_rate_contract', 'dataset_objects_contract', 'final_band_model_input_encodings', 'hand_control_cost_entries', 'hand_feedforward_contract', 'hand_feedforward_scales_contract', 'hand_object_ending_contract', 'hand_stops_contract', 'head_layout', 'latent_layout', 'random_open_hand_start', 'shared_contract', 'shared_goal_input_encodings', 'validate_action_configuration', 'validate_actor_distribution', 'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term']
+           'catalog_by_object', 'playback_catalog_diff', 'SELECTION_DIGESTS', 'CONTROL_RATE_KIND','apply_hand_feedforward_observation_groups', 'checkpoint_sha256', 'contract_diff', 'control_rate_contract', 'dataset_objects_contract', 'final_band_model_input_encodings', 'hand_control_cost_entries', 'hand_feedforward_contract', 'hand_feedforward_scales_contract', 'hand_object_ending_contract', 'hand_stops_contract', 'head_layout', 'latent_layout', 'random_open_hand_start', 'shared_contract', 'shared_goal_input_encodings', 'validate_action_configuration', 'validate_actor_distribution', 'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term']

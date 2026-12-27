@@ -2,8 +2,8 @@
 layout v2, 6 mm, D1 fill) that the task state (task/guidance/hand_nodes.HandNodeWay) reads. A rest-mode set's targets
 read their grasp's rows (TargetSet.grasp_ids), so the table of a rest-mode set is built on its base grasp set.
 
-    python scripts/kestrel/task/way/way_tables.py build --grasp-set <set> --procs N \\
-        --tip <tip.npz> [--grasps <ids | @file>] [--objects a:b]
+    python scripts/kestrel/task/way/way_tables.py build --grasp-set <set> --tip <tip.npz> \\
+        [--grasps <ids | @file>] [--objects a:b] [--parts <folder>] [--only-parts]
     python scripts/kestrel/task/way/way_tables.py plan --old-set <set> --new-set <set> \\
         --output <plan.json>
     python scripts/kestrel/task/way/way_tables.py merge --new-set <set> --plan <plan.json> \\
@@ -16,7 +16,7 @@ The builder (from evalbench way_tables 501ea2a1d with the winding-number sign: t
 - the object mesh: unit visual points x float32 scale (float32), faces;
 - the places: the reference grasp's link poses (deployment URDF chain from right_hand_C_MC,
   reference_patches.link_transforms) applied to the fingertips' offsets (the DP entries of HAND_NODES_PATH), moved into
-  free space at the node's own radius (wayfield.free_point);
+  free space at the node's own radius (native/src/way.rs free_point);
 - one grid per object and clearance key round(radius x 1e4), built at the first member's clearance, the fingers in
   order. A grid depends only on the object, so a grasp's fields depend only on its object, palm pose and hand joints: a
   build on some grasps gives their fields of a build on all;
@@ -27,8 +27,11 @@ The builder (from evalbench way_tables 501ea2a1d with the winding-number sign: t
 ``plan`` lists the grasps of a new grasp set whose builder inputs differ from an old set's (new ids included), ``merge``
 writes the new set's table from the old table's fields of the other grasps and an update build on the listed ones
 (``build --grasps``), ``check`` reads the table as HandNodeWay would, ``bind`` writes the header file that ties the
-table to the training's target set (training refuses a table without it). CPU only; one worker per object (its grids
-live only while their key's fields are solved).
+table to the training's target set (training refuses a table without it).
+
+``build`` runs on every CPU the process may use and writes one file per object to ``--parts`` (default: next to the
+table) before it puts the table together: a build that stopped goes on, and several machines share the work when each
+runs ``build --only-parts`` on one shared folder.
 """
 
 from __future__ import annotations
@@ -38,20 +41,21 @@ import json
 import os
 import sys
 import time
-from multiprocessing import Pool
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np  # noqa: E402
-import wayfield as W  # noqa: E402
+import kestrel_native  # noqa: E402
 
 from manipulation.tasks.kestrel.task.guidance.hand_nodes import HAND_NODE_ASSET_DIR, HAND_NODES_PATH  # noqa: E402
+from scripts.kestrel.claims import claim  # noqa: E402
 
-STEP, KAPPA = 2, 1.0
+# The grid's cell, the table's step in cells, its unit, and its fill inside the clearance: native/src/way.rs.
+VOX, STEP, UNIT, KAPPA = 0.003, 2, 1.0e-4, 1.0
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 TIP_CONSTANTS = ("focal_dp", "focal_elastomer", "clear", "dp_links", "elastomer_links")
 # The per-grasp arrays (rows: grasps, columns: fingers); every other array is the table's own.
@@ -72,52 +76,31 @@ def cache_members(radii: list[float]) -> list[tuple[float, list[int]]]:
     return list(groups.values())
 
 
-def _d1(mesh, coarse_units: np.ndarray, origin32: np.ndarray, radius32: np.float32) -> np.ndarray:
-    """The D1 fill of one stored field: + round(kappa max(r - sd, 0) / unit), capped at 65535 (uint16)."""
-    shape = coarse_units.shape
-    g = np.stack(np.meshgrid(*[np.arange(n) for n in shape], indexing="ij"), -1).reshape(-1, 3)
-    sd = W.mesh_sdf(mesh, origin32.astype(np.float64) + g * float(np.float32(W.VOX * STEP))).reshape(shape)
-    depth = np.maximum(float(radius32) - sd.astype(np.float32), 0.0)
-    val = coarse_units.astype(np.int64) + np.round(KAPPA * depth / float(np.float32(W.UNIT))).astype(np.int64)
-    return np.minimum(val, 65535).astype(np.uint16)
-
-
 def build_object(job) -> list[dict]:
     """Every fingertip field of one object's grasps: job = (geometry path, scale, [(grasp id, palm p, palm q,
-    hand q dict)])."""
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    hand q dict)]). The fields are solved in native/src/way.rs, on every CPU the process may use."""
     from manipulation.robots.h22_kinematics import H22_ROOT_LINK_NAME, H22_URDF_PATH
     from manipulation.tasks.kestrel.core.mdp.reference_patches import link_transforms
 
-    W.wp.config.quiet = True
-    W.wp.init()
     geometry, scale, grasps = job
     with np.load(geometry, allow_pickle=False) as g:
         v = g["visual_points"].astype(np.float32) * np.float32(scale)
         f = g["visual_faces"].astype(np.int32)
-    mesh = W.wmesh(v, f)
-    frames = {gid: link_transforms(H22_URDF_PATH, H22_ROOT_LINK_NAME, p, q, h) for gid, p, q, h in grasps}
-    out, nodes = [], fingertips()
+    nodes = fingertips()
     radii = [float(n["radius_m"]) for n in nodes]
-    for clear, members in cache_members(radii):
-        grid = W.Grid(mesh, v.astype(np.float64), clear)
-        for gid, *_ in grasps:
-            for a in members:
-                n = nodes[a]
-                frame = frames[gid][n["link"]]
-                c_raw = frame[:3, :3] @ np.asarray(n["offset_link_m"], np.float64) + frame[:3, 3]
-                c0 = W.free_point(mesh, c_raw, radii[a])
-                dense, wc, ws, vis = grid.solve(c0)
-                coarse = np.ascontiguousarray(dense[::STEP, ::STEP, ::STEP])
-                units = np.minimum(np.round(coarse / W.UNIT), 65535).astype(np.uint16)
-                origin = grid.lo.astype(np.float32)
-                data = _d1(mesh, units, origin, np.float32(radii[a]))
-                out.append({"grasp": gid, "slot": a, "origin": origin,
-                            "shape": np.asarray(units.shape, np.int32), "data": data.ravel(),
-                            "centre": c0.astype(np.float32),
-                            "stats": [float(vis.mean()), float(dense.max()), float(np.linalg.norm(c0 - c_raw))]})
-        del grid
-    return out
+    clearance = {a: clear for clear, members in cache_members(radii) for a in members}
+    places, fields = [], []
+    for gid, p, q, h in grasps:
+        frames = link_transforms(H22_URDF_PATH, H22_ROOT_LINK_NAME, p, q, h)
+        for a, n in enumerate(nodes):
+            frame = frames[n["link"]]
+            centre = frame[:3, :3] @ np.asarray(n["offset_link_m"], np.float64) + frame[:3, 3]
+            places.append((gid, a))
+            fields.append((clearance[a], radii[a], centre.tolist()))
+    return [{"grasp": gid, "slot": a, "origin": origin, "shape": np.asarray(shape, np.int32), "data": data,
+             "centre": np.asarray(centre, np.float32), "stats": list(stats)}
+            for (gid, a), (origin, shape, data, centre, stats)
+            in zip(places, kestrel_native.way_fields(v, f, fields), strict=True)]
 
 
 def grasp_inputs(target_set) -> dict[int, tuple]:
@@ -177,7 +160,7 @@ def write_table(records: list[dict], grasp_ids: list[int], path: Path) -> dict:
     document = json.loads((HAND_NODE_ASSET_DIR / "fingertip_constants.json").read_text())
     const = {k: np.array(document[k], str if k.endswith("links") else np.float32) for k in TIP_CONSTANTS}
     arrays = dict(version=np.int32(2), target_ids=np.array(grasp_ids, np.int64), has=has, origin=origin, shape=shape,
-                  offset=offset, spacing=np.float32(W.VOX * STEP), unit=np.float32(W.UNIT), data=np.concatenate(data),
+                  offset=offset, spacing=np.float32(VOX * STEP), unit=np.float32(UNIT), data=np.concatenate(data),
                   centre=centre, stats=np.array(stats, float), fill=np.array("nearest_free_plus_kappa_depth"),
                   fill_kappa=np.float32(KAPPA), fill_source=np.array("evalbench way_tables (D1 at build)"), **const)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,18 +190,42 @@ def read_records(path: Path, grasp_ids) -> tuple[list[dict], dict]:
     return records, {k: v for k, v in arrays.items() if k not in FIELD_ARRAYS}
 
 
-def run(jobs, procs: int) -> tuple[list[dict], float]:
-    t0 = time.perf_counter()
-    if procs <= 1:
-        parts = [build_object(j) for j in jobs]
-    else:
-        with Pool(procs, maxtasksperchild=1) as pool:
-            parts = []
-            for k, part in enumerate(pool.imap_unordered(build_object, jobs, chunksize=1)):
-                parts.append(part)
-                print(json.dumps({"objects_done": k + 1, "of": len(jobs), "fields": sum(len(p) for p in parts),
-                                  "wall_s": round(time.perf_counter() - t0, 1)}), flush=True)
-    return [r for p in parts for r in p], time.perf_counter() - t0
+def write_part(records: list[dict], path: Path) -> None:
+    """One object's fields in a file of their own."""
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    with open(temporary, "wb") as file:
+        np.savez(file, data=np.concatenate([r["data"] for r in records]),
+                 **{k: np.stack([r[k] for r in records])
+                    for k in ("grasp", "slot", "origin", "shape", "centre", "stats")})
+    temporary.replace(path)
+
+
+def read_part(path: Path) -> list[dict]:
+    with np.load(path, allow_pickle=False) as z:
+        part = {k: z[k] for k in z.files}
+    ends = np.cumsum(part["shape"].prod(1, dtype=np.int64))
+    return [{"grasp": int(part["grasp"][i]), "slot": int(part["slot"][i]), "data": data,
+             "stats": part["stats"][i].tolist(), **{k: part[k][i] for k in ("origin", "shape", "centre")}}
+            for i, data in enumerate(np.split(part["data"], ends[:-1]))]
+
+
+def run(jobs, parts: Path) -> None:
+    """Every object's file in ``parts`` that is not there yet; several processes share the work (claims.py)."""
+    parts.mkdir(parents=True, exist_ok=True)
+    start = time.perf_counter()
+
+    def one(job) -> None:
+        path = part_file(parts, job)
+        if not path.exists() and claim(parts, path.name):
+            write_part(build_object(job), path)
+            print(f"[WAY] {path.name}: {len(job[2])} grasps, {time.perf_counter() - start:.0f} s", flush=True)
+
+    with ThreadPoolExecutor(2) as pool:  # the solver is parallel itself; the second object fills the end of the first
+        list(pool.map(one, jobs))
+
+
+def part_file(parts: Path, job) -> Path:
+    return parts / f"{min(g[0] for g in job[2])}.npz"  # the object's first grasp names it
 
 
 def _ids(text: str | None):
@@ -233,11 +240,14 @@ def build(args) -> int:
     if args.objects is not None:
         a, b = (int(v) for v in args.objects.split(":"))
         jobs = jobs[a:b]
-    jobs = sorted(jobs, key=lambda j: -float(j[1]))  # the large scales first
+    parts = args.parts or args.tip.with_name(args.tip.name + ".parts")
+    run(jobs, parts)
+    if args.only_parts:
+        return 0
     ids = sorted(g[0] for j in jobs for g in j[2])
-    records, wall = run(jobs, args.procs)
+    records = [r for j in jobs for r in read_part(part_file(parts, j))]
     summary = write_table(records, ids, args.tip)
-    summary.update(grasps=len(ids), objects=len(jobs), wall_s=wall)
+    summary.update(grasps=len(ids), objects=len(jobs))
     print(json.dumps(summary, indent=1), flush=True)
     return 0
 
@@ -352,10 +362,11 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     b = sub.add_parser("build")
     b.add_argument("--grasp-set", required=True)
-    b.add_argument("--procs", type=int, required=True)
     b.add_argument("--tip", type=Path, required=True)
     b.add_argument("--grasps", default=None, help="grasp ids (comma or space separated, or @file): only these")
     b.add_argument("--objects", default=None, help="a:b: the grasp set's objects a..b-1 only (a dry run)")
+    b.add_argument("--parts", type=Path, default=None, help="folder of the objects' files (default: TIP.parts)")
+    b.add_argument("--only-parts", action="store_true", help="write the objects' files, not the table")
     p = sub.add_parser("plan")
     p.add_argument("--old-set", required=True)
     p.add_argument("--new-set", required=True)

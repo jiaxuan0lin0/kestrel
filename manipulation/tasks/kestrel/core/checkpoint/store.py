@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import copy
-import hashlib
+import io
 import os
 
+import kestrel_native
+import numpy as np
 import torch
 
 from .schema import (
@@ -30,16 +32,13 @@ WRITE_BYTES = os.sysconf("SC_PAGE_SIZE")
 
 
 class _PageWrites:
-    """The file object torch.save writes through: every write reaches the file in WRITE_BYTES pieces. The writes are
-    sequential (no seek), so ``digest`` hashes the file's bytes as written."""
+    """The file object torch.save writes through: every write reaches the file in WRITE_BYTES pieces."""
 
     def __init__(self, fd: int):
         self._fd = fd
-        self.digest = hashlib.sha256()
 
     def write(self, data) -> int:
         view = memoryview(data).cast("B")
-        self.digest.update(view)
         for start in range(0, len(view), WRITE_BYTES):
             piece = view[start:start + WRITE_BYTES]
             while len(piece):
@@ -50,21 +49,15 @@ class _PageWrites:
         pass
 
 
-def write(payload: dict, path) -> str:
-    """``torch.save(payload, path)`` in page-sized writes (_PageWrites): torch.load reads back the same objects. Returns
-    the written file's sha256 (hex).
-
-    The file at ``path`` is replaced atomically: the payload goes to a sibling temporary file, which is flushed to disk
-    and then renamed over ``path`` (the directory entry flushed after). An interrupted or failed save leaves an existing
-    ``path`` untouched and removes its temporary file; a reader never sees a partial checkpoint."""
+def write(payload: dict, path) -> None:
+    """``torch.save(payload, path)`` in page-sized writes (_PageWrites), to a temporary file that is then renamed: a
+    reader never sees a partial file."""
     path = os.fspath(path)
-    directory = os.path.dirname(os.path.abspath(path))
-    temporary = os.path.join(directory, f".{os.path.basename(path)}.{os.getpid()}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
+    temporary = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.getpid()}.tmp")
     try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
         try:
-            writes = _PageWrites(fd)
-            torch.save(payload, writes)
+            torch.save(payload, _PageWrites(fd))
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -73,23 +66,34 @@ def write(payload: dict, path) -> str:
         if os.path.exists(temporary):
             os.unlink(temporary)
         raise
-    directory_fd = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
-    return writes.digest.hexdigest()
 
 
-def load_hashed(path, map_location="cpu"):
-    """A file ``write`` wrote: (its objects, the file's sha256 hex). One open file is hashed, then read back from its
-    start, so the digest is of the bytes torch.load reads even if the path is replaced meanwhile."""
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-        stream.seek(0)
-        return torch.load(stream, weights_only=True, map_location=map_location), digest.hexdigest()
+# The entry of a write_arrays file that holds what is no tensor.
+_OTHERS = "others"
+
+
+def _threads() -> int:
+    """A quarter of the CPUs this process may use: a training writes its rows beside its own work."""
+    return max(1, len(os.sched_getaffinity(0)) // 4)
+
+
+def write_arrays(payload: dict, path) -> None:
+    """A flat dict of large CPU tensors and small other values in one compressed file (native/src/arrays.rs), written by
+    several threads without Python's lock and renamed when it is complete."""
+    others = io.BytesIO()
+    torch.save({key: value for key, value in payload.items() if not isinstance(value, torch.Tensor)}, others)
+    arrays = {_OTHERS: np.frombuffer(others.getbuffer(), np.uint8),
+              **{key: value.contiguous().numpy() for key, value in payload.items() if isinstance(value, torch.Tensor)}}
+    kestrel_native.write_arrays(os.fspath(path), [(key, array.dtype.str, array.shape, array.reshape(-1).view(np.uint8))
+                                                   for key, array in arrays.items()], _threads())
+
+
+def read_arrays(path) -> dict:
+    """The dict write_arrays wrote."""
+    arrays = {key: data.view(dtype).reshape(shape)
+              for key, dtype, shape, data in kestrel_native.read_arrays(os.fspath(path), _threads())}
+    others = torch.load(io.BytesIO(arrays.pop(_OTHERS).tobytes()), weights_only=True)
+    return {**others, **{key: torch.from_numpy(array) for key, array in arrays.items()}}
 
 
 def payload(alg_payload: dict, iteration: int, stage: str, contract: dict, state: dict, provenance: list,

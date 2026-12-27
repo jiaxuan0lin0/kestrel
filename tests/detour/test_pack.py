@@ -21,7 +21,7 @@ def test_objects_keep_their_library_numbers(tmp_path):
     np.savez(dataset / "shard_000.npz", object_name=np.array(["c", "a"]), object_index=np.array([0, 1, 0]),
              obj_scale=np.full(3, 0.1, np.float32), done=np.ones(3, bool), palm_position_object_m=np.zeros((3, 3)),
              palm_quaternion_object_xyzw=np.zeros((3, 4)), hand_qpos_grasp_rad=np.zeros((3, 22)))
-    build(dataset, tmp_path / "pack", assets / "sdf")
+    build(dataset, tmp_path / "pack", assets, assets / "sdf")
 
     grasp = 900_000_001 + np.arange(3)
     np.savez(rest / "targets.npz", target_id=np.concatenate([grasp * 32 + 1, grasp * 32 + 2]),

@@ -6,28 +6,32 @@ on our data you need none of this: [download it](README.md#2-data).
 ```bash
 export KESTREL_DATA=<new directory>          # not the directory of the downloaded training data
 train/setup.sh --source --repo <data repository>    # the source files and Dexonomy
-train/prepare.sh --name my_set                # all steps, on one machine; finished steps are skipped
+train/prepare.sh --name my_set                # all steps, on all GPUs; finished steps are skipped
 train/launch.sh --name first --updates 70000 -- --target-set my_set_restmodes
 ```
 
 `train/prepare.sh --name my_set --list` shows what is done. `--from`, `--to` and `--only` choose steps, `--dry-run` prints the
-commands. Under Slurm, one job does all of this and trains: [`slurm.sh --make-data my_set`](README.md#3-train). To repeat a step, delete its result and the
-results of the later steps.
+commands. To repeat a step, delete its result and the results of the later steps.
+
+**Under Slurm, one job does all of this and trains**: [`slurm.sh --make-data my_set`](README.md#3-train). Every long step then
+runs on all GPUs or CPUs of all nodes of the job; the nodes may have different numbers of GPUs, but all must see
+`$KESTREL_DATA`. The parts of a step are shared through files in that folder ([`workers.py`](../scripts/kestrel/workers.py),
+[`claims.py`](../scripts/kestrel/claims.py)), so a job that was stopped continues where it was.
 
 | Step | Makes | In `$KESTREL_DATA` | Usual time for our data | Details |
 | --- | --- | --- | --- | --- |
 | 1 | Robot model | in git | - | [assets](../assets/README.md#build-the-robot-again) |
 | 2 | Object models with prop masses, at every size, and their distance grids | `objects/` | 20 min on 12 CPUs | [objects and target sets](../scripts/kestrel/targets/basic/README.md) |
 | 3 | Shape codes in 1,024 frames per object, for all sizes | `shape/shape_orientations.pt` | 8 min, 1 GPU | [shape encoder](shape_encoder/README.md) |
-| 4 | Target grasps that hold in this simulation | `prepare/my_set/grasps/` | 1 min per grasp and CPU, then 1 GPU | [target grasps](../scripts/kestrel/grasps/README.md) |
-| 5 | Resting poses of the objects | `objects/rest_poses.npz` | 2 min, 1 GPU | [physics tables](../scripts/kestrel/newton_producers/README.md) |
+| 4 | Target grasps that hold in this simulation | `prepare/my_set/grasps/` | 25 s per grasp and CPU, then 1 GPU | [target grasps](../scripts/kestrel/grasps/README.md) |
+| 5 | Resting poses of the objects | `objects/rest_poses.npz` | 2 min per 250 objects and GPU | [physics tables](../scripts/kestrel/newton_producers/README.md) |
 | 6 | Target sets: grasps, and grasps on every resting pose | `target_sets/` | 1 min | [objects and target sets](../scripts/kestrel/targets/basic/README.md) |
-| 7 | Settled poses on the table | `tables/<digest>/` | minutes, 1 GPU | [physics tables](../scripts/kestrel/newton_producers/README.md) |
-| 8 | Reference contacts | `tables/<digest>/` | 5 min | [physics tables](../scripts/kestrel/newton_producers/README.md) |
-| 9 | Arm starts and grasp heights | `tables/<digest>/` | never measured in full | [arm starts](../scripts/kestrel/task/regen/README.md) |
-| 10 | Way table: detours of single fingertips | `tables/<digest>/` | 45 min on 112 CPUs | [way tables](../scripts/kestrel/task/way/README.md) |
+| 7 | Settled poses on the table | `tables/<digest>/` | 3 min per 250 objects and GPU | [physics tables](../scripts/kestrel/newton_producers/README.md) |
+| 8 | Reference contacts | `tables/<digest>/` | 2 min | [physics tables](../scripts/kestrel/newton_producers/README.md) |
+| 9 | Arm starts and grasp heights | `tables/<digest>/` | about 120 GPU hours on RTX 5090, by far the longest | [arm starts](../scripts/kestrel/task/regen/README.md) |
+| 10 | Way table: detours of single fingertips | `tables/<digest>/` | 1 h on 56 CPU cores, divided over the nodes | [way tables](../scripts/kestrel/task/way/README.md) |
 | 11 | Detour labels: paths of the whole hand | `prepare/my_set/detour/` | 1 min per object and GPU | [detour field](detour/README.md) |
-| 12 | Detour field | `tables/<digest>/` | 6 min, 1 GPU | [detour field](detour/README.md) |
+| 12 | Detour field | `tables/<digest>/` | 1 h, 1 GPU | [detour field](detour/README.md) |
 | 13 | Ladder rows of the near starts | `tables/<digest>/` | minutes, all GPUs | [physics tables](../scripts/kestrel/newton_producers/README.md) |
 | 14 | Check of all files | - | 1 min | [objects and target sets](../scripts/kestrel/targets/basic/README.md) |
 
@@ -44,7 +48,7 @@ with the object.
 
 ## What you need first
 
-`train/setup.sh --source` installs and downloads all of it, except `g++` (step 11) and `jq` (step 9):
+`train/setup.sh --source` installs and downloads all of it, except `g++` (step 11):
 
 - The environment of [train/README.md](README.md#1-install), with one more package for step 11:
   `uv sync --extra cu130 --extra detour`.

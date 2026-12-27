@@ -99,8 +99,8 @@ The job writes `slurm-kestrel-<job>.out` and goes through these steps:
    start that saved no new checkpoint is not repeated.
 
 - **To make the training data in the job instead of downloading it**, add `--make-data my_set`. The job then downloads only the
-  source files (103 MB), runs all steps of [PREPARE.md](PREPARE.md) on its first node, and trains on the result. Making the data
-  takes hours and uses one node, so for a large run make it first in a job of one node, with `--data-only` added.
+  source files (103 MB), runs all steps of [PREPARE.md](PREPARE.md) on all its GPUs, and trains on the result. With `--data-only`
+  it stops before the training.
 - **Where compute nodes have no internet access**, run `train/setup.sh --repo <data repository>` on the login node first (with
   `--source` if the job makes the data) and submit the same job afterwards.
 - **To try a new cluster**, take the example set: `sbatch --nodes=2 --time=1:00:00 train/job.sbatch --example --name trial

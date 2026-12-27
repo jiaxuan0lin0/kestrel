@@ -5,11 +5,11 @@ finger link), the way table stores how much longer the way around the object is 
 whether the fingertips are at their places reads it, and the critic.
 
 ```bash
-train/prepare.sh --name my_set --only 10 --cpus 112
+train/prepare.sh --name my_set --only 10
 ```
 
-It writes `hand_tip_way_table.npz` to `tables/<digest>/`. It runs
-on the CPU, one process per object. Large objects need the most time.
+It writes `hand_tip_way_table.npz` to `tables/<digest>/`. It runs on the CPU, on all cores of all
+nodes of a Slurm job. Every object's part is stored on its own, so a run that stopped goes on.
 
 | Command of `way_tables.py` | Purpose |
 | --- | --- |
@@ -18,5 +18,5 @@ on the CPU, one process per object. Large objects need the most time.
 | `check` | Read the table as the training does |
 | `bind` | Write the header file that ties the table to the training's target set |
 
-The nodes are in `assets/robots/h22_wave/hand_nodes/`. `wayfield.py` solves the distance on a 3 mm grid; every second cell is
-stored. The result does not depend on the number of processes.
+The nodes are in `assets/robots/h22_wave/hand_nodes/`. The solver on a 3 mm grid is written in Rust
+(`native/src/way.rs`); every second cell is stored. The result does not depend on the number of cores.

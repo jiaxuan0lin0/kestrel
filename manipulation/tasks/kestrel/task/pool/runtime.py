@@ -25,9 +25,6 @@ from manipulation.tasks.kestrel.task.course.ladder import COUNTING_POLICY, START
 from manipulation.tasks.kestrel.task.pool.state_codec import (
     ERROR_COLUMNS, OBJECT_SLOT_KEY, PALM_POSITION_COLUMN)
 SOURCES = ('original', 'pool')
-# Each rank's file of its pool's rows per save point (ContinuationPool.rows_state; the latest published one kept): named
-# from ROWS_FILE_STEM (task/course/rank_local.rows_path).
-ROWS_FILE_STEM = 'continuation_pool_rows'
 
 
 class TensorRows:
@@ -875,13 +872,12 @@ class ContinuationPool:
         (burn_in.py), or none (a feed-forward policy); the rows' persistence."""
         memory = None if self.burn_in is None else self.burn_in.contract()
         return {"burn_in": memory,
-                "rows": f"per_rank_{ROWS_FILE_STEM}_file_per_save_point_in_rank_shards_latest_published_kept"}
+                "rows": "per_rank_file_in_rank_shards_latest_kept"}
 
     def state_dict(self):
         """This rank's pool section - everything but the rows (user 11-21: with the burn-in windows the pool is several
-        GB, kept out of every checkpoint file): the rows' reference - the update they belong to and their count - and
-        the counters, over this rank's own targets. The stage runner writes it into the rank's checkpoint shard and the
-        rows into the rank's latest-only rows file (rows_state)."""
+        GB, kept out of every checkpoint file): the counters over this rank's own targets. The stage runner
+        writes it into the rank's checkpoint shard and the rows (``pool.state_dict()``) into the rank's rows file."""
         uid = self.pool.uid
         serial = self.serial
         if len(uid):
@@ -889,44 +885,12 @@ class ContinuationPool:
         return dict(version=self.VERSION, config={**asdict(self.cfg)}, target_ids=list(self.target_ids),
                     ladder=dict(self.ladder_identity),
                     simulator=self.state_codec.state_dict(),
-                    rows=dict(update=self.updates, count=len(uid)), serial=serial,
+                    serial=serial,
                     updates=self.updates, yield_total=self._yield_total.cpu().clone())
 
-    def rows_state(self):
-        """The rank's rows file content: its own pool rows with the identity of the layout they hold."""
-        return dict(version=self.VERSION, update=self.updates, target_ids=list(self.target_ids),
-                    ladder=dict(self.ladder_identity),
-                    simulator=self.state_codec.state_dict(), pool=self.pool.state_dict())
-
-    def validate_rows_state(self, saved, rows):
-        """Whether ``rows`` (a rows file's content) holds the rows ``saved`` (a checkpoint's pool section) refers to;
-        raises if they do but their layout differs from this run's."""
-        reference = saved['rows']
-        if rows is None or rows.get('update') != reference['update'] or len(rows['pool']['uid']) != reference['count']:
-            return False
-        if (rows.get('version') != self.VERSION or tuple(rows.get('target_ids', ())) != self.target_ids
-                or rows.get('ladder') != self.ladder_identity):
-            raise ValueError('Incompatible continuation-pool rows file')
-        self.state_codec.validate_state_dict(rows['simulator'])
-        self.pool.validate_rows(rows['pool'], self.rank)
-        if self.burn_in is not None and len(rows['pool']['uid']):
-            # A recurrent row's burn-in window length (the packed replay's): an integer in [1, the window's length] (a
-            # zero length would skip the row's restore and keep the lane's physics as they were).
-            length = rows['pool']['states'][:, self.state_codec.columns[WINDOW_LENGTH_KEY].start].double()
-            if not bool((torch.isfinite(length) & (length == length.round()) & (length >= 1)
-                         & (length <= self.burn_in.length)).all()):
-                raise ValueError('Continuation-pool rows hold burn-in window lengths outside the integers '
-                                 f'1 .. {self.burn_in.length}')
-        # Every row's uid was issued before the saved counter (make_uid's serial): a restored pool issues new ones above.
-        uid = rows['pool']['uid']
-        serial = uid // UID_RANK_MODULUS
-        if len(uid) and (int(serial.min()) < 1 or int(serial.max()) > int(saved['serial'])):
-            raise ValueError('Continuation-pool rows hold uids outside the saved serial counter [1, serial]')
-        return True
-
     def load_state_dict(self, state, *, rows=None):
-        """``state``: this rank's pool section; ``rows``: its rows file's pool (ContinuationStates.state_dict) the
-        section refers to, None for an empty pool. The rows are restored as saved - members and order, no merge or
+        """``state``: this rank's pool section; ``rows``: its rows file's content (ContinuationStates.state_dict),
+        None for an empty pool. The rows are restored as saved - members and order, no merge or
         aging at the load (their age is judged at the next scheduled merge, as without the checkpoint)."""
         if (state.get('version') != self.VERSION or tuple(state.get('target_ids', ())) != self.target_ids
                 or state.get('ladder') != self.ladder_identity):
@@ -958,4 +922,4 @@ class ContinuationPool:
         self._evicted.zero_()
         self._restore_requests.zero_()
         self.timings.clear()
-__all__ = ['ContinuationStates', 'ROWS_FILE_STEM', 'SOURCES']
+__all__ = ['ContinuationStates', 'SOURCES']

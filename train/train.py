@@ -56,9 +56,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--continue-run", action="store_true", help="With --resume, continue the checkpoint's matching experiment log.")
     parser.add_argument("--cpu-threads", type=int, help="CPU threads per worker; default: allocation share, capped at 32.")
     parser.add_argument("--startup-profile", type=Path, help="Write per-rank scene and simulation startup timings here.")
-    parser.add_argument("--fr3-adapter", metavar="NAME",
-                        help="The FR3 S2 mount's adapter (fr3_h22_geometry.S2_ADAPTER_MOUNTS: notie, v3_axialnut; "
-                             "sets FR3_ADAPTER for the run and its workers); default: FR3_ADAPTER, else v3_axialnut.")
     return parser
 
 
@@ -493,9 +490,6 @@ def _parse_amendments(groups: list[list[str]]) -> dict[str, str]:
 def main() -> None:
     parser = _parser()
     args, passthrough = parser.parse_known_args()
-    if args.fr3_adapter is not None:
-        # Before any project module reads the mount (fr3_h22_geometry.HAND_MOUNT); the workers inherit it.
-        os.environ["FR3_ADAPTER"] = args.fr3_adapter
     if args.cpu_threads is not None and args.cpu_threads < 1:
         parser.error("--cpu-threads must be positive.")
     try:

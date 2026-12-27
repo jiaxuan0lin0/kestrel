@@ -48,30 +48,6 @@
       "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Environments/Grid/Materials/Textures/Wireframe_blue.png",
       "sha256": "940b96ee8c8e53bd1acbc770d4ca0ac98bed9c96439ab386d1b27dbc9790cc4e",
       "bytes": 111895
-    },
-    {
-      "path": "scenes/oak/Oak.mdl",
-      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak.mdl",
-      "sha256": "6499881c02324f599f36119d152d2b6def1ddf1d8de775ef6149118b5a84a322",
-      "bytes": 1935
-    },
-    {
-      "path": "scenes/oak/Oak/Oak_BaseColor.png",
-      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak/Oak_BaseColor.png",
-      "sha256": "58648d35e3b8a9d953948ce0394b56aa95184e1f88b5abab139e7a32a2b44043",
-      "bytes": 5383545
-    },
-    {
-      "path": "scenes/oak/Oak/Oak_ORM.png",
-      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak/Oak_ORM.png",
-      "sha256": "754ccca3176ccb3bbeb648af574c57eb5be0b876c579faaf45f9e8a09f71ec39",
-      "bytes": 1171706
-    },
-    {
-      "path": "scenes/oak/Oak/Oak_N.png",
-      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak/Oak_N.png",
-      "sha256": "4538148c60da7c94d88d656bbc62106a16bd652052bc196cab56ee6d9e01c249",
-      "bytes": 2939899
     }
   ]
 }

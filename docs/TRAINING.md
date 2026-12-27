@@ -107,8 +107,8 @@ You can also start `train.py` without the launcher:
   GPUs with few objects, needs more memory per GPU, and can continue on another number of GPUs. How to choose:
   [Object placement](object_placement.md).
 - Every worker splits its environments into the same four exploration blocks.
-- Checkpoints are large: each GPU stores about 3.6 GB per checkpoint at 8,192 environments. Only the newest one is kept in
-  full; older ones keep the weights. With many GPUs save less often, for example `-- agent.save_interval=500`.
+- Each GPU stores about 2 GB of practice states per checkpoint at 8,192 environments. They are written while the training
+  goes on, and only the newest ones are kept.
 
 ## Output files
 
@@ -127,9 +127,13 @@ You can also start `train.py` without the launcher:
   videos/                                clips, if requested
 ```
 
-A checkpoint is written every `agent.save_interval` updates (default 100). It has two parts. The model file holds what all
-ranks share. `rank_shards/` holds, per rank, the target sampler, the continuation pool and the random generators; with
-`env.object_placement=replicated` the one target sampler is in the model file. Continuing needs both. Playback needs only the model file.
+A checkpoint is written every `agent.save_interval` updates (default 100). When the one of update 1000 is written, those of
+100 to 900 are deleted, at 2000 those of 1100 to 1900, and so on (`agent.keep_interval`, default 1000): a run loses at most
+100 updates when it is stopped, and one checkpoint per 1000 updates stays.
+
+The model file holds what all ranks share. `rank_shards/` holds, per rank, the target sampler and the random generators, and
+the practice states of the newest checkpoint; with `env.object_placement=replicated` the one target sampler is in the model
+file. Continuing needs both; from an older checkpoint the practice states start empty. Playback needs only the model file.
 
 ## Move a run to another machine
 
@@ -140,10 +144,10 @@ machine, in the repository:
 ```bash
 run=runs/first/<folder of the run>    # holds model_<update>.pt and rank_shards/
 update=38900                          # the newest one; print it with: python train/find_checkpoint.py runs/first
-rsync -a --relative "$run/model_$update.pt" "$run"/rank_shards/*it"${update}"_* NEW_MACHINE:/path/to/kestrel/
+rsync -a --relative "$run/model_$update.pt" "$run"/rank_shards/*it"$update".* NEW_MACHINE:/path/to/kestrel/
 ```
 
-Copy after the run has stopped: training deletes the stored states of older checkpoints. They take up to about 4 GB per GPU.
+Copy after the run has stopped: training deletes older checkpoints.
 
 Then start it there with the same command and `--resume`. A resume compares the content of the data, never its path; if
 something differs, it stops and says which setting. The rule for another number of GPUs applies here too: add

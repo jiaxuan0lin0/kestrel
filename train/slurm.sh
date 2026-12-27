@@ -11,8 +11,8 @@
 # The second form takes 45 GPUs wherever they are free on 8 nodes, e.g. 5 on one and 6 on another.
 #
 #   --repo OWNER/NAME   where train/setup.sh downloads from; --example: only the example target set
-#   --make-data SET     download only the source files and make the target set SET from them with train/prepare.sh, on the
-#                       first node, then train on it; --grasps DIR: from these grasps instead of ours,
+#   --make-data SET     download only the source files and make the target set SET from them with train/prepare.sh, on all
+#                       nodes, then train on it; --grasps DIR: from these grasps instead of ours,
 #                       --sizes "0.9 1 1.1": every object and grasp at these multiples of its base size
 #   --data-only         stop when the data is ready
 #   anything else       options of train/launch.sh; after --, of train/train.py
@@ -113,12 +113,12 @@ if (( ${SLURM_JOB_NUM_NODES:-1} > 1 )); then
 fi
 
 if [[ -n "$set" ]]; then
-    step srun --nodes=1 --ntasks=1 --cpu-bind=none bash "$ROOT/train/prepare.sh" --name "$set" "${prepare[@]}"
+    step bash "$ROOT/train/prepare.sh" --name "$set" "${prepare[@]}"
 fi
 (( ! data_only )) || { say "the data is ready"; exit 0; }
 
-# Room for two checkpoints, because the newest one stays until the next is complete: 4 GB per GPU and 8,192 environments.
-need=$(( 2 * 4 * gpus * envs / 8192 )) free=$(df -P -B1000000000 "$KESTREL_RUNS" | awk 'NR == 2 {print $4}')
+# Room for two checkpoints, because the newest one stays until the next is complete: 3 GB per GPU and 8,192 environments.
+need=$(( 2 * 3 * gpus * envs / 8192 )) free=$(df -P -B1000000000 "$KESTREL_RUNS" | awk 'NR == 2 {print $4}')
 (( free >= need )) || die "$free GB free in $KESTREL_RUNS, but the checkpoints of $gpus GPUs need $need GB"
 resume=(); [[ "${SLURM_RESTART_COUNT:-0}" == 0 ]] || resume=(--resume)
 step "${every_node[@]}" bash "$ROOT/train/launch.sh" "${resume[@]}" "${launch[@]}" -- "${program[@]}"

@@ -5,7 +5,7 @@ Every chain bead k (a PP / MP / DP node ball, hand_nodes.py) is charged its intr
 
     depth_k = max(0, r_k - sd(x_k))        r_k the node radius (hand_nodes_usd.json), x_k its centre in the object frame
 
-with sd the object's signed distance (way/wayfield.py: Warp closest point, signed by the generalized winding number),
+with sd the object's signed distance (native/src/mesh.rs: closest point, signed by the generalized winding number),
 here its 1.5 mm grid (the pack's out/sdf/obj<o>_15.npz, var_lib.ObjSDF: mesh_sdf at the cell centres lo + i 1.5 mm over
 the mesh box + 7 cm) read trilinearly at x_k. Only the cells that can charge a bead are kept: per object the box of the
 cells with sd < ``clearance_m`` (at least every node radius), grown by one cell - every cell outside it has

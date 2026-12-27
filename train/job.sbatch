@@ -36,11 +36,13 @@ UPDATES=70000               # its end, counted from the first start
 ENVS=16384                  # environments per GPU: 16384 on a B300, 8192 on a card with 32 GB
 PLACEMENT=replicated        # every GPU holds all objects; "sharded" divides them, for cards with less memory
 REPO=                       # Hugging Face dataset repository to download the data from; empty: it is in data/ already
+MAKE_DATA=                  # a name: first make a target set of this name on all nodes (train/PREPARE.md), then train on it
 # If the nodes have several networks, name the fast one (see "ip addr" and "ibv_devinfo" on a node):
 # export NCCL_SOCKET_IFNAME=NAME NCCL_IB_HCA=NAME
 
 cd "${SLURM_SUBMIT_DIR:?submit this file with sbatch}" || exit 2
 options=(--name "$NAME" --updates "$UPDATES" --envs "$ENVS")
 [[ -z "$REPO" ]] || options+=(--repo "$REPO")
+[[ -z "$MAKE_DATA" ]] || options+=(--make-data "$MAKE_DATA")
 while [[ $# -gt 0 && "$1" != -- ]]; do options+=("$1"); shift; done
 exec bash train/slurm.sh "${options[@]}" -- env.object_placement="$PLACEMENT" "${@:2}"

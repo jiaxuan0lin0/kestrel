@@ -22,6 +22,7 @@ die() { echo "setup.sh: $*" >&2; exit 2; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UV_VERSION=0.12.18  # installed only where there is no uv
+RUST_VERSION="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$ROOT/native/rust-toolchain.toml")"  # only where there is no rustup
 SOURCE=0 fetch=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -33,9 +34,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 if (( SOURCE )); then
-    for program in g++ jq; do
-        command -v $program >/dev/null || die "making the training data needs the program $program"
-    done
+    command -v g++ >/dev/null || die "making the training data needs the program g++"
 fi
 
 cd "$ROOT"
@@ -49,6 +48,15 @@ need_uv() {
     echo "setup.sh: uv $UV_VERSION into .tools/"
     curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | env UV_UNMANAGED_INSTALL="$ROOT/.tools" sh
 }
+need_rust() {  # for native/ here and in Dexonomy, which uv compiles
+    command -v cc >/dev/null || die "compiling native/ needs a C compiler (cc)"
+    command -v rustup >/dev/null && return
+    export RUSTUP_HOME="$ROOT/.tools/rust/rustup" CARGO_HOME="$ROOT/.tools/rust/cargo"
+    export PATH="$CARGO_HOME/bin:$PATH"
+    [[ -x "$CARGO_HOME/bin/rustup" ]] && return
+    echo "setup.sh: Rust $RUST_VERSION into .tools/rust"
+    curl -LsSf https://sh.rustup.rs | sh -s -- -y --quiet --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+}
 locked() { uv sync --check --frozen --offline "$@" >/dev/null 2>&1; }
 
 if [[ -z "${KESTREL_PYTHON:-}" ]]; then
@@ -60,17 +68,9 @@ if [[ -z "${KESTREL_PYTHON:-}" ]]; then
         echo "setup.sh: the environment is as in uv.lock"
     else
         echo "setup.sh: installing the environment (about 9 GB)"
+        need_rust
         uv sync --frozen "${extras[@]}"
-    fi
-fi
-if (( SOURCE )) && [[ -z "${DEXONOMY_PYTHON:-}" ]]; then
-    [[ -e third_party/Dexonomy/pyproject.toml ]] || git submodule update --init --checkout --depth 1 third_party/Dexonomy
-    need_uv
-    if (cd third_party/Dexonomy && locked); then
-        echo "setup.sh: the environment of Dexonomy is as in its uv.lock"
-    else
-        echo "setup.sh: installing the environment of Dexonomy"
-        (cd third_party/Dexonomy && uv sync --frozen)
+        locked "${extras[@]}" || die "the installed environment is not the one of uv.lock"
     fi
 fi
 "${KESTREL_PYTHON:-$ROOT/.venv/bin/python}" train/fetch_data.py "${fetch[@]}"

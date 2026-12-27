@@ -10,7 +10,7 @@ every target) - except the rows a self-stable zero-lift near cell of the arm sta
 adapter clears on the bounded table (_grasp_or_start_rows). Written next to the target set's other derived inputs
 (derived/arm_grasp_height_columns.npz and its header). No simulator.
 
-The running adapter (FR3_ADAPTER, fr3_h22_geometry.HAND_MOUNT) decides both the raise and the exemption, so a start
+The bracket (fr3_h22_geometry.HAND_MOUNT) decides both the raise and the exemption, so a start
 table generated for another adapter of the same mount gets heights for the running one. ``--infeasible-cells`` lists
 the zero-lift self-stable near cells the running adapter does not clear (the reset's IK clearance and posture rule
 refuse them too and start those episodes from a hover cell).

@@ -8,14 +8,13 @@ puts them into the data directory (`manipulation/tasks/kestrel/core/data_root.py
 | --- | --- | --- | --- |
 | `robots/franka3` | FR3 arm (USD, meshes, joint limits) | Isaac Sim's FR3 asset, localized 2026-08; NVIDIA asset terms | the composed robot |
 | `robots/h22_hifi_newton` | Right H22 hand, high-fidelity colliders, MIT-mode gains | converted from [sharpa-urdf-usd-xml](https://github.com/sharpa-robotics/sharpa-urdf-usd-xml) `8007f8aba499` by `scripts/kestrel/build_h22_hifi_newton_asset.py`; Apache-2.0 | the composed robot, tests |
-| `robots/fr3_h22` | **The robot of the task**: `fr3_h22_hifi_newton.usda` (arm, bracket and hand) and its collider hulls; the two bracket adapters; the arm compositions they are built from; `flange/` the drawings of the lab flange | built by `scripts/kestrel/build_fr3_h22_hifi_newton_asset.py`; the adapters by `convert_fr3_adapter.py` from the bracket design; the flange drawings come from its manufacturer | training, reset IK, start tools |
-| `robots/h22_wave/wave_01` | URDFs of the hand and its collision meshes, unchanged, at their upstream paths | sharpa-urdf-usd-xml `6eea427eb241`; Apache-2.0 (`LICENSE.txt`, `NOTICE.txt`) | hand kinematics, tools |
+| `robots/fr3_h22` | **The robot of the task**: `fr3_h22_hifi_newton.usda` (arm, bracket and hand) and its collider hulls; `fr3_h22_arm_v3_axialnut.usda`, the arm with the bracket it is built from; the bracket's colliders and mass; `flange/` the drawings of the lab flange | built by `scripts/kestrel/build_fr3_h22_hifi_newton_asset.py`; the bracket by `convert_fr3_adapter.py` from its design; the flange drawings come from its manufacturer | training, reset IK, start tools |
+| `robots/h22_wave/wave_01` | URDF of the hand and its collision meshes, unchanged, at their upstream paths | sharpa-urdf-usd-xml `6eea427eb241`; Apache-2.0 (`LICENSE.txt`, `NOTICE.txt`) | hand kinematics, tools |
 | `robots/h22_wave/joint_limits` | Joint limits and the coupled side tables | decoded from the hand's firmware v3.0.11 (`docs/h22_joint_limits.md`) | controller, contract |
 | `robots/h22_wave/hand_keypoints` | 18 points that query the object's shape | this project | observations |
 | `robots/h22_wave/hand_nodes` | 14 finger nodes | this project | guidance, way tables |
 | `robots/h22_wave/contact_surfaces` | Palmar / dorsal labels of the hand's colliders; hull vertices per body | this project, reviewed by hand | contact sensing, reference tables |
-| `robots/h22_floating` | Two layers over the upstream floating-base hand, whose USD is not in git | this project | the base scene configuration, `motion_planning/`, the arm compositions; training never opens them |
-| `scenes/grid`, `scenes/oak` | Floor, and the oak material of the base scene | NVIDIA Isaac 6.0 assets, URLs and digests in `scenes/sources.json`; NVIDIA asset terms | scene |
+| `scenes/grid` | Floor | NVIDIA Isaac 6.0 asset, URLs and digests in `scenes/sources.json`; NVIDIA asset terms | scene |
 | `objects/dex_cube` | The example cube | NVIDIA Isaac 6.0; `scenes/sources.json` | base scene, tests |
 | `objects/basic` | Mesh repairs applied to the training objects | this project | `scripts/kestrel/targets/basic` |
 

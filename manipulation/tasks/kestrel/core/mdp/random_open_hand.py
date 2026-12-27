@@ -11,18 +11,8 @@ from isaaclab.utils.math import quat_from_angle_axis
 from isaaclab.utils.math import quat_mul
 from manipulation.robots import H22_PALM_BODY_NAME
 from manipulation.tensor_constants import constant
-from manipulation.robots.h22_common import PROJECT_ROOT
+from manipulation.robots.h22_kinematics import H22_URDF_PATH
 
-HAND_URDF_PATH = (
-    PROJECT_ROOT
-    / "assets"
-    / "robots"
-    / "h22_wave"
-    / "wave_01"
-    / "h22_wave_float_base_urdf_usd"
-    / "right_h22_wave_with_float_base"
-    / "right_h22_wave_with_float_base.urdf"
-)
 HAND_GEOMETRY_MARGIN_M = 0.015
 PALM_DOWN_QUATERNION_XYZW = (0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5))
 VIRTUAL_ROTATION_LIMIT_RAD = 2.0 * math.pi - 0.01
@@ -63,7 +53,7 @@ def _origin_transform(joint: ElementTree.Element) -> np.ndarray:
 
 @functools.lru_cache(maxsize=None)
 def open_hand_points_palm(
-    urdf_path: str = str(HAND_URDF_PATH),
+    urdf_path: str = str(H22_URDF_PATH),
 ) -> tuple[tuple[float, float, float], ...]:
     joints = ElementTree.parse(urdf_path).getroot().findall("joint")
     children: dict[str, list[ElementTree.Element]] = {}
@@ -149,7 +139,6 @@ def virtual_base_quaternion(rotation_joints: torch.Tensor) -> torch.Tensor:
 RANDOM_OPEN_HAND_RESET_KIND = "random_open_hand_start"
 __all__ = [
     "HAND_GEOMETRY_MARGIN_M",
-    "HAND_URDF_PATH",
     "PALM_DOWN_QUATERNION_XYZW",
     "VIRTUAL_ROTATION_LIMIT_RAD",
     "lowest_open_hand_offset",

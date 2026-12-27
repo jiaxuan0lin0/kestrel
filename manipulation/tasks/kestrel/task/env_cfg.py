@@ -17,10 +17,8 @@ from isaaclab.utils.configclass import configclass
 from isaaclab.envs import ViewerCfg
 from manipulation.tasks.kestrel.core.env_cfg import (
     TabletopHandEnvCfg,
-    arm_tabletop_scene,
 )
 from manipulation.tasks.kestrel.core.control.arm_actions import ArmActionsCfg
-from manipulation.tasks.kestrel.core.scene.scene_cfg import ArmTabletopSceneCfg
 from manipulation.tasks.kestrel.core.sensing.sensor_model import (
     configure_training_sensors,
     disable_object_outages,
@@ -47,7 +45,6 @@ class KestrelEnvCfg(TabletopHandEnvCfg):
     # object; task/course/rank_local.py).
     RANK_LOCAL_TARGETS: ClassVar[bool] = True
     viewer: ViewerCfg = ViewerCfg(eye=(1.2, -1.4, 1.0), lookat=(-0.10, 0.0, 0.2), origin_type="env", env_index=0)
-    scene: ArmTabletopSceneCfg = arm_tabletop_scene()
     actions: ArmActionsCfg = ArmActionsCfg(
         # The plain FR3 arm and H22 hand terms (the force unloading of 12-04 / 12-07 removed by the user 12-11).
         task_state=KestrelTaskStateCfg(

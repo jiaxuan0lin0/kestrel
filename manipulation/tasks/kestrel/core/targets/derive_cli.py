@@ -84,6 +84,8 @@ def main(argv=None):
     derive.add_argument("--device", default="cuda:0")
     derive.add_argument("--num-envs", type=int, default=64)
     derive.add_argument("--members-per-run", type=int, help="objects at a time, when one card cannot hold all")
+    derive.add_argument("--part", type=int, nargs=2, metavar=("I", "N"),
+                        help="only fill the cache with every Nth object from the Ith; a call without it writes the output")
     derive.add_argument("--plan-only", action="store_true")
     args = parser.parse_args(argv)
     if args.command in ("import-manifest", "subset", "build"):
@@ -160,12 +162,17 @@ def main(argv=None):
                 result = {"kind": args.kind, "target_set": target.digest, "execute": False,
                     "components": [{"member": job.member, "key": job.key} for job in jobs]}
             else:
+                mine = jobs[args.part[0]::args.part[1]] if args.part else jobs
                 backend = NativeToolBackend(target_set=target, dataset=args.dataset, source_root=PROJECT_ROOT,
-                    overlay_root=PROJECT_ROOT, work=work, device=args.device, num_envs=args.num_envs,
-                    members_per_run=args.members_per_run)
-                entries = run_jobs(jobs, cache=cache, backend=backend)
-                header = assemble_dataset(target, jobs, entries, output=args.output)
-                result = {"kind": args.kind, "target_set": target.digest, "digest": header.digest, "output": str(args.output)}
+                    overlay_root=PROJECT_ROOT, work=work, device=args.device,
+                    num_envs=max(1, args.num_envs * len(mine) // len(jobs)), members_per_run=args.members_per_run)
+                entries = run_jobs(mine, cache=cache, backend=backend)
+                result = {"kind": args.kind, "target_set": target.digest}
+                if args.part:
+                    result["members"] = len(mine)
+                else:
+                    header = assemble_dataset(target, jobs, entries, output=args.output)
+                    result.update(digest=header.digest, output=str(args.output))
         print(json.dumps(result, sort_keys=True))
         return 0
     print(json.dumps({"kind": "target_set", "digest": target.digest, "path": str(target.path),

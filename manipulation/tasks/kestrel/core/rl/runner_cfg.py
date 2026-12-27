@@ -151,7 +151,10 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     std_rate_follows_actor: bool = False
     num_steps_per_env = 32
     max_iterations = 5000
+    # A checkpoint every save_interval updates. When the one of a multiple of keep_interval is written, the earlier ones
+    # that are no multiple of it are deleted (KestrelRunner._retire_checkpoints).
     save_interval = 100
+    keep_interval: int = 1000
     # The PPO updates per target_metrics file of a run whose per-target values do not go to TensorBoard
     # (episode_metrics.PER_TARGET_TENSORBOARD_LIMIT): a file after every update that is a multiple of it, and one of the
     # rest when the run stops. A file holds the latest value of every state (the sampler's reach and probability, the

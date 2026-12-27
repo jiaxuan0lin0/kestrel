@@ -3,8 +3,8 @@
     python train/detour/label_routes.py --pack PACK --assets ASSETS --rest-targets TARGET_SET --hull-balls BALLS \
         --output LABELS [--objects 0 1 2] [--threads N]
 
-One process uses one GPU and works through the objects. Start as many as there are GPUs, on one or several machines that
-share OUTPUT: every process takes the next object nobody holds, and a finished object is skipped. For one object:
+One process uses one GPU and works through the objects. run.sh starts one on every GPU of every node: they share OUTPUT,
+every process takes the next object nobody has claimed, and a finished object is skipped. For one object:
 
 1. sample hands around each target grasp and drop those that touch the object (``starts.py``);
 2. plan a path for every hand with proposals of rising cost (``planner.py``). A path counts when it passes the ball test
@@ -28,7 +28,6 @@ rays/<object>.npz: 131072 rows of (point 3, direction 3, clearance ahead, its gr
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import sys
 import time
@@ -42,6 +41,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.kestrel.claims import claim  # noqa: E402
 from train.detour.hand_model import NUM_BALLS, HandKinematics, Hands  # noqa: E402
 from train.detour.hull_check import HullCheck  # noqa: E402
 from train.detour.objects import ObjectInputs, Objects, load_grasps  # noqa: E402
@@ -290,17 +290,12 @@ def main() -> None:
     objects = Objects(args.pack, args.assets, args.rest_targets)
     with np.load(args.hull_balls) as z:
         balls = {k: z[k] for k in z.files}
-    for folder in ("labels", "rays", "locks"):
+    for folder in ("labels", "rays"):
         (args.output / folder).mkdir(parents=True, exist_ok=True)
     labeler = Labeler(objects, balls, args.output, args.device, args.threads)
     for slot in args.objects or objects.used:
-        with open(args.output / f"locks/{slot}", "a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                continue  # another process works on it
-            if not (args.output / f"labels/{slot}.npz").exists():
-                labeler.label(slot)
+        if not (args.output / f"labels/{slot}.npz").exists() and claim(args.output, slot):
+            labeler.label(slot)
 
 
 if __name__ == "__main__":

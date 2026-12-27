@@ -1,19 +1,15 @@
 """The posture rules over an assembled table's near cells: the user's posture rule (11-26) and its Rev-D-equivalent
-evaluation (12-01), one pass over the generator's candidate files on every visible GPU.
+evaluation (12-01), one pass over the generator's candidate files.
 
-    python scripts/kestrel/task/regen/posture.py <set> <assembled table> <candidate dir> \\
-        <posture rejects npz> <posture_revd rejects npz> [--per-gpu K] [--report-posture <json>] \\
-        [--report-revd <json>]
+    python scripts/kestrel/task/regen/posture.py work    <set> <assembled table> <candidate dir> <work dir>
+    python scripts/kestrel/task/regen/posture.py collect <set> <assembled table> <candidate dir> <work dir> \\
+        <posture rejects> <posture_revd rejects> [--report-posture <json>] [--report-revd <json>]
 
-The 12-01 scripts logs/analysis/fr3_s2mount_20261201/posture.py and posture_revd.py (their rule texts below): per
-candidate file both evaluations run in a worker process as the scripts ran them on that file (the same rows and row
-order), K processes per GPU, the files in any order (TorchScript off, parallel.py: a file's values do not depend on
-what its process evaluated before), the results combined by file name. A target's rows sit in one file (the
-generation plan writes one file per batch); a target found in several files - a hand-made candidate directory of
-crashed and resumed runs - is read from its newest file (the scripts' rule). posture_revd.py read the posture-folded
-table's near cells; here they are the assembled table's minus the posture rejects of the same target (the same
-bits), so both reject lists fold in one call (fold_arm_start_rejects.py, with the same per-list entries as two
-calls: the Rev-D list holds only cells the posture list keeps).
+``work``: any number of processes, on any number of machines, share the files (scripts/kestrel/claims.py) and leave one
+result per file in the work directory; a file with a result is done. ``collect`` puts the results into two reject masks
+of the table's shape (fold_arm_start_rejects.py's REJECT_MASK). A target's rows sit in one file (the generation plan
+writes one file per batch) and a file's result does not depend on what its process evaluated before (TorchScript off,
+parallel.py). The Rev-D list holds only cells that the posture list keeps, so both fold in one call.
 
 posture.py: reject a near cell if ANY of
   (1) reach_phi >= 135 deg (the horizontal approach vs the outward radial from the base);
@@ -30,34 +26,33 @@ shifted by |p8_revd,xy| - |p8_s2,xy|; r4, r5 with the Rev D flange).
 from __future__ import annotations
 
 import argparse
-import glob
 import json
-import multiprocessing
-import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from parallel import process_pool  # noqa: E402  (first: TorchScript off)
+import parallel  # noqa: E402, F401  (first: TorchScript off)
 
 import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+from manipulation.tasks.kestrel.core.checkpoint import store  # noqa: E402
+from scripts.kestrel.claims import claim  # noqa: E402
+from scripts.kestrel.task.fold_arm_start_rejects import REJECT_MASK  # noqa: E402
 
 RULES = ("r1", "r2", "r3", "r4", "r5", "total")
 _W = {}
 
 
-def _init(name: str, table_path: str, devices) -> None:
-    import torch
-
+def _init(name: str, table_path: str) -> None:
     from derive_arm_starts import ArmGeometry
     from manipulation.robots import fr3_h22_geometry as geometry
     from manipulation.tasks.kestrel.core.mdp import arm_starts as s
     from manipulation.tasks.kestrel.core.targets.target_set import load
 
-    dev = torch.device(devices.get())
-    torch.cuda.set_device(dev) if dev.type == "cuda" else None
+    dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     ts = load(name)
     meta = s.read_metadata(table_path)
     grid = {k: meta[k] for k in ("region_m", "cell_m", "yaw_bins")}
@@ -74,7 +69,7 @@ def _init(name: str, table_path: str, devices) -> None:
              parent6=torch.tensor(geometry.quat_wxyz_to_matrix(geometry.FR3_JOINT_PARENT_ROT_WXYZ[6]), **f32),
              offset6=torch.tensor(geometry.FR3_JOINT_PARENT_POSITION_M[6], **f32),
              v6=torch.tensor(arm.link_vertices[6], **f32), v7=torch.tensor(arm.link_vertices[7], **f32),
-             base=s.base_position(dev), s=s, geometry=geometry, torch=torch)
+             base=s.base_position(dev), s=s, geometry=geometry)
     if not torch.allclose(w["mount_r"], revd_r, atol=1e-6):
         raise SystemExit("The mounts' rotations differ: the palm-fixed evaluation assumes one rotation.")
     _W.update(w)
@@ -86,7 +81,6 @@ def _entries(targets) -> dict:
 
 
 def _quat_matrix(q):
-    torch = _W["torch"]
     x, y, z, w = q.unbind(-1)
     return torch.stack((torch.stack((1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)), -1),
                         torch.stack((2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)), -1),
@@ -95,7 +89,7 @@ def _quat_matrix(q):
 
 def _wrist_clauses(palm_pos, palm_quat, q7):
     """posture.py's (flange_y . r_hat, lowest wrist point - palm z) from the palm pose (base frame) and q7."""
-    torch, f32, g = _W["torch"], _W["f32"], _W["geometry"]
+    f32, g = _W["f32"], _W["geometry"]
     r8 = _quat_matrix(palm_quat) @ _W["mount_r"].T  # palm = link8 x mount
     p8 = palm_pos - torch.einsum("nij,j->ni", r8, _W["mount_t"])
     radial = p8[:, :2] / torch.linalg.vector_norm(p8[:, :2], dim=-1, keepdim=True).clamp_min(1e-9)
@@ -114,11 +108,10 @@ def _wrist_clauses(palm_pos, palm_quat, q7):
 
 
 def _flange(palm_pos, r8, t):
-    return palm_pos - _W["torch"].einsum("nij,j->ni", r8, t)
+    return palm_pos - torch.einsum("nij,j->ni", r8, t)
 
 
 def _facing(p8, r8):
-    torch = _W["torch"]
     radial = p8[:, :2] / torch.linalg.vector_norm(p8[:, :2], dim=-1, keepdim=True).clamp_min(1e-9)
     return (r8[:, :2, 1] * radial).sum(-1)
 
@@ -142,9 +135,9 @@ def _problem(tid, o, first, cell):
 
 
 def _posture(arrays: dict, name: str):
-    """posture.py's body for one file (its rows ``arrays``, the newest-file filter applied): per target its reject
+    """posture.py's body for one file (its rows ``arrays``): per target its reject
     mask (O, L, C) bool, the clause counts and the FK check (or None without pairs)."""
-    torch, dev, f32, s, L, per = _W["torch"], _W["dev"], _W["f32"], _W["s"], _W["L"], _W["per"]
+    dev, f32, s, L, per = _W["dev"], _W["f32"], _W["s"], _W["L"], _W["per"]
     nx, ny = _W["nxny"]
     tid, o, cell, mask = arrays["tid"], arrays["o"], arrays["cell"], arrays["mask"]
     lab = torch.tensor(arrays["labels"], device=dev)
@@ -206,9 +199,9 @@ def _posture(arrays: dict, name: str):
 
 
 def _revd(arrays: dict):
-    """posture_revd.py's body for one file (its rows, the newest-file filter by cell rows applied): per target the
+    """posture_revd.py's body for one file (its rows): per target the
     Rev-D reject mask before the posture-folded table's near cells, and the per-mount rule counts."""
-    torch, dev, s, L, per, g = _W["torch"], _W["dev"], _W["s"], _W["L"], _W["per"], _W["geometry"]
+    dev, s, L, per, g = _W["dev"], _W["s"], _W["L"], _W["per"], _W["geometry"]
     nx, ny = _W["nxny"]
     tid, o, cell, mask = arrays["tid"], arrays["o"], arrays["cell"], arrays["mask"]
     lab = torch.tensor(arrays["labels"], device=dev)
@@ -257,169 +250,126 @@ def _revd(arrays: dict):
     return masks, counts
 
 
-def _read(path: str, posture_owner: dict, revd_owner: dict):
-    """The file's rows for each evaluation: posture.py keeps the targets whose newest file (cell or pair rows) it is,
-    posture_revd.py those whose newest file by cell rows it is."""
+def _file(path: Path) -> dict:
+    """Both evaluations of one file (store.write_arrays): the targets that lose cells, their packed reject masks one
+    after another, the counts of the reports and, per target, its near cells before and after the posture rule."""
     with np.load(path) as z:
-        names = list(z["label_names"])
-        raw = {"tid": z["cell_target_id"].astype(np.int64), "o": z["cell_orientation"].astype(np.int64),
-               "cell": z["cell_cell"].astype(np.int64), "mask": z["cell_level_mask"].astype("<u2"),
-               "labels": z["cell_labels"].astype(np.float32)}
-        pair = {k: z[f"pair_{k}"] for k in ("target_id", "arm_q", "palm_position_base", "palm_quaternion_xyzw")}
-    out = {}
-    for which, owner in (("posture", posture_owner), ("revd", revd_owner)):
-        keep = np.array([owner.get(int(t)) == path for t in raw["tid"]], dtype=bool)
-        out[which] = {k: v[keep] for k, v in raw.items()} | {"names": names, "pair": pair}
+        arrays = {"tid": z["cell_target_id"].astype(np.int64), "o": z["cell_orientation"].astype(np.int64),
+                  "cell": z["cell_cell"].astype(np.int64), "mask": z["cell_level_mask"].astype("<u2"),
+                  "labels": z["cell_labels"].astype(np.float32), "names": list(z["label_names"]),
+                  "pair": {k: z[f"pair_{k}"] for k in ("target_id", "arm_q", "palm_position_base",
+                                                       "palm_quaternion_xyzw")}}
+    out = {"posture": None, "revd": None, "targets": {}}
+    if not len(arrays["tid"]):
+        return out
+    masks, counts, check = _posture(arrays, path.name)
+    revd, revd_counts = _revd(arrays)
+    for t, (mask, near) in masks.items():
+        out["targets"][t] = {"near": int(near.sum()), "kept": int((near & ~mask).sum())}
+        if t in revd:  # only the cells that the table keeps after the posture rule
+            revd[t] = revd[t] & near & ~mask
+    rejects = {"posture": {t: mask for t, (mask, _) in masks.items()}, "revd": revd}
+    for which, found in rejects.items():
+        found = {t: np.packbits(mask, axis=-1) for t, mask in found.items() if mask.any()}
+        out[which] = {"counts": {"posture": counts, "revd": revd_counts}[which], "targets": list(found),
+                      "check": check if which == "posture" else None}
+        if found:
+            out[f"{which}_mask"] = torch.from_numpy(np.concatenate(list(found.values())))
     return out
 
 
-def _file(path: str, posture_owner: dict, revd_owner: dict) -> dict:
-    """Both evaluations of one file; per target the posture mask (packed, if any), the Rev-D mask (packed, if any;
-    not yet restricted to the posture-folded near cells) and the per-target counts the reports need."""
-    arrays = _read(path, posture_owner, revd_owner)
-    out = {"path": path, "posture": None, "revd": None, "targets": {}}
-    if len(arrays["posture"]["tid"]):
-        masks, counts, check = _posture(arrays["posture"], path)
-        out["posture"] = {"counts": counts, "check": check,
-                          "masks": {t: np.packbits(m, axis=-1) for t, (m, _) in masks.items() if m.any()}}
-        for t, (m, near_t) in masks.items():
-            out["targets"][t] = {"near_before": bool(near_t.any()), "remaining": int((near_t & ~m).sum())}
-    if len(arrays["revd"]["tid"]):
-        masks, counts = _revd(arrays["revd"])
-        # Before posture_revd.py's "only the cells the current table still stores" (applied by the caller).
-        out["revd"] = {"counts": counts, "masks": {t: np.packbits(m, axis=-1) for t, m in masks.items()}}
-    return out
+def _files(args) -> list[Path]:
+    from manipulation.tasks.kestrel.core.targets.target_set import load
+
+    return sorted(args.candidates.glob(f"{load(args.target_set).path.name}_*[0-9].npz"))
 
 
-def _owners(files: list[str]):
-    """posture.py's newest file per target (cell and pair rows, files by mtime) and posture_revd.py's (cell rows)."""
-    def ids(path):
-        with np.load(path) as z:
-            return path, np.unique(z["cell_target_id"]).tolist(), np.unique(z["pair_target_id"]).tolist()
+def work(args) -> None:
+    started, done = time.time(), 0
+    _init(args.target_set, str(args.table))
+    args.work.mkdir(parents=True, exist_ok=True)
+    for path in _files(args):
+        result = args.work / f"{path.stem}.arrays"
+        if not result.exists() and claim(args.work, path.stem):
+            store.write_arrays(_file(path), result)
+            done += 1
+    print(f"posture: {done} files in {time.time() - started:.0f} s", flush=True)
+
+
+def collect(args) -> None:
+    from manipulation.tasks.kestrel.core.mdp import arm_starts as s
+
+    columns = s.table_columns(args.table)[1]
+    ids, first, near = np.asarray(columns["target_ids"]), np.asarray(columns["orientation_first"]), columns["near_mask"]
+    files = _files(args)
+    counts = {"posture": dict.fromkeys(("near", "r1", "r2", "r3", "r4", "r5", "total", "r1_vertical"), 0),
+              "revd": dict.fromkeys(("near", *(f"{m}_{r}" for m in ("s2", "revd", "union") for r in RULES)), 0)}
+    masks = {which: np.zeros_like(near) for which in counts}
+    before = s.target_sums(s.set_cells_per_row(near), first)
+    after = before.copy()  # a target with near cells but no candidate row keeps them (none expected)
+
+    def add(path: Path) -> dict:
+        found = store.read_arrays(args.work / f"{path.stem}.arrays")
+        for which, mask in masks.items():
+            if f"{which}_mask" in found:
+                rows, start = found[f"{which}_mask"].numpy(), 0
+                for k in np.searchsorted(ids, found[which]["targets"]):
+                    count = first[k + 1] - first[k]
+                    mask[first[k]:first[k + 1]] = rows[start:start + count]
+                    start += count
+        if found["targets"]:
+            after[np.searchsorted(ids, list(found["targets"]))] = [v["kept"] for v in found["targets"].values()]
+        return {which: found[which] for which in masks}
 
     with ThreadPoolExecutor(16) as pool:
-        listed = {path: (cells, pairs) for path, cells, pairs in pool.map(ids, files)}
-    posture_owner, revd_owner = {}, {}
-    for path in sorted(files, key=os.path.getmtime):
-        cells, pairs = listed[path]
-        for t in cells + pairs:
-            posture_owner[int(t)] = path
-        for t in cells:
-            revd_owner[int(t)] = path
-    return posture_owner, revd_owner
+        results = [r for r in pool.map(add, files) if r["posture"] is not None]
+    for result in results:
+        for which, total in counts.items():
+            for key, value in result[which]["counts"].items():
+                total[key] += value
+    for which, path in (("posture", args.posture_output), ("revd", args.revd_output)):
+        store.write_arrays({REJECT_MASK: torch.from_numpy(masks[which])}, path)
+    check = [r["posture"]["check"] for r in results if r["posture"]["check"] is not None][:40]
+    cells, total = counts["posture"], max(counts["posture"]["near"], 1)
+    posture_report = {"set": args.target_set, "files": len(files), "near_cells": cells["near"],
+                      **{f"share_{k}": round(cells[k] / total, 4) for k in ("r1", "r2", "r3", "r4", "r5", "total")},
+                      "share_r1_with_approach_xy_below_0.3": round(cells["r1_vertical"] / total, 4),
+                      "cells": cells, "rows": len(ids), "rows_with_near_before": int((before > 0).sum()),
+                      "rows_with_near_after_posture": int((after > 0).sum()),
+                      "max_abs_err_vs_fk (facing, low_m)": np.max(check, 0).round(5).tolist() if check else None}
+    # What both lists leave: the pairs by their orientations' kind, and the targets whose last near cell goes.
+    left = np.concatenate(s.over_rows(
+        lambda r: (near[r] & ~masks["posture"][r] & ~masks["revd"][r]).any(-1), len(near)))
+    kind = np.asarray(columns["orientation_kind"])
+    pairs = [int(left[kind == k].sum()) for k in (0, 1)]
+    lost = ids[(after > 0) & (s.target_sums(left.any(-1), first) == 0)]
+    cells, total = counts["revd"], max(counts["revd"]["near"], 1)
+    revd_report = {"near_cells_generated": cells["near"],
+                   "shares": {m: {r: round(cells[f"{m}_{r}"] / total, 4) for r in RULES}
+                              for m in ("s2", "revd", "union")},
+                   "cells_newly_cleared_in_the_current_table": int(s.set_cells_per_row(masks["revd"]).sum()),
+                   "rows_with_near_before": int((after > 0).sum()), "rows_losing_their_last_near_cell": lost.tolist(),
+                   "near_pairs_after": {"self_stable": pairs[0], "hand_supported": pairs[1], "all": sum(pairs)}}
+    for report, path in ((posture_report, args.report_posture), (revd_report, args.report_revd)):
+        if path is not None:
+            path.write_text(json.dumps(report, indent=1))
+    print(json.dumps({"posture": posture_report, "posture_revd": revd_report}, indent=1), flush=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("target_set")
-    parser.add_argument("table", type=Path)
-    parser.add_argument("candidates", type=Path)
-    parser.add_argument("posture_output", type=Path)
-    parser.add_argument("revd_output", type=Path)
-    parser.add_argument("--per-gpu", type=int, default=6)
-    parser.add_argument("--report-posture", type=Path, default=None)
-    parser.add_argument("--report-revd", type=Path, default=None)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("work", "collect"):
+        command = sub.add_parser(name)
+        command.add_argument("target_set")
+        for argument in ("table", "candidates", "work"):
+            command.add_argument(argument, type=Path)
+    command.add_argument("posture_output", type=Path)
+    command.add_argument("revd_output", type=Path)
+    command.add_argument("--report-posture", type=Path)
+    command.add_argument("--report-revd", type=Path)
     args = parser.parse_args()
-    started = time.time()
-    import torch
-
-    from manipulation.tasks.kestrel.core.mdp import arm_starts as s
-    from manipulation.tasks.kestrel.core.targets.target_set import load
-
-    ts = load(args.target_set)
-    files = sorted(f for f in glob.glob(f"{args.candidates}/{ts.path.name}_*.npz") if not f.endswith(".tmp.npz"))
-    posture_owner, revd_owner = _owners(files)
-    meta = s.read_metadata(args.table)
-    grid = {k: meta[k] for k in ("region_m", "cell_m", "yaw_bins")}
-    per = s.cells_per_orientation(grid)
-    gpus = torch.cuda.device_count()
-    devices = multiprocessing.get_context("spawn").Manager().Queue()
-    workers = max(1, gpus) * args.per_gpu
-    for k in range(workers):
-        devices.put(f"cuda:{k % gpus}" if gpus else "cpu")
-    used = sorted(set(posture_owner.values()) | set(revd_owner.values()))
-    # Large files first (the pool's tail).
-    used.sort(key=lambda f: -os.path.getsize(f))
-    with process_pool(workers, _init, (args.target_set, str(args.table), devices), gpu=True) as pool:
-        results = {r["path"]: r for r in pool.map(_file, used, [posture_owner] * len(used),
-                                                  [revd_owner] * len(used))}
-    eval_s = time.time() - started
-    # posture.py's outputs.
-    counts = {k: 0 for k in ("near", "r1", "r2", "r3", "r4", "r5", "total", "r1_vertical")}
-    reject, targets, check = {}, {}, []
-    for path in files:
-        result = results.get(path)
-        if result is None or result["posture"] is None:
-            continue
-        for k, v in result["posture"]["counts"].items():
-            counts[k] += v
-        reject.update(result["posture"]["masks"])
-        targets.update(result["targets"])
-        if len(check) < 40 and result["posture"]["check"] is not None:
-            check.append(result["posture"]["check"])
-    rows_of = [int(t) for t in meta["target_ids"]]
-    table = s.read_entries(args.table, rows_of)[1]
-    near = {t: np.unpackbits(table[t]["near_mask"], axis=-1)[..., :per].astype(bool) for t in rows_of}
-    kind_of = {t: table[t]["orientation_kind"].astype(np.int64) for t in rows_of}
-    del table
-    remaining = {t: v["remaining"] for t, v in targets.items()}
-    for t in rows_of:  # targets with near cells but no candidate cell row (none expected)
-        remaining.setdefault(t, int(near[t].sum()))
-    near_rows_before = sum(int(near[t].any()) for t in rows_of)
-    near_rows_after = sum(int(remaining.get(t, 0) > 0) for t in rows_of)
-    np.savez_compressed(args.posture_output, format=np.array("masks"),
-                        **{f"t{t}_reject_mask": m for t, m in reject.items()})
-    total = max(counts["near"], 1)
-    posture_report = {"set": args.target_set, "files": len(set(posture_owner.values())), "near_cells": counts["near"],
-                      **{f"share_{k}": round(counts[k] / total, 4) for k in ("r1", "r2", "r3", "r4", "r5", "total")},
-                      "share_r1_with_approach_xy_below_0.3": round(counts["r1_vertical"] / total, 4),
-                      "cells": {k: int(v) for k, v in counts.items()},
-                      "rows": len(rows_of), "rows_with_near_before": near_rows_before,
-                      "rows_with_near_after_posture": near_rows_after,
-                      "max_abs_err_vs_fk (facing, low_m)": [round(max(c[0] for c in check), 5),
-                                                             round(max(c[1] for c in check), 5)] if check else None}
-    # posture_revd.py's outputs, on the posture-folded near cells.
-    folded = {t: near[t] & ~np.unpackbits(reject[t], axis=-1)[..., :per].astype(bool) if t in reject else near[t]
-              for t in rows_of}
-    counts_rd = {f"{m}_{r}": 0 for m in ("s2", "revd", "union") for r in RULES}
-    counts_rd["near"] = 0
-    revd = {}
-    for path in files:
-        result = results.get(path)
-        if result is None or result["revd"] is None:
-            continue
-        for k, v in result["revd"]["counts"].items():
-            counts_rd[k] += v
-        for t, packed in result["revd"]["masks"].items():
-            mask_t = np.unpackbits(packed, axis=-1)[..., :per].astype(bool) & folded[t]  # still stored cells only
-            if mask_t.any():
-                revd[t] = np.packbits(mask_t, axis=-1)
-    lost, kept_pairs = [], {0: 0, 1: 0}
-    for t in rows_of:
-        after = folded[t] & ~(np.unpackbits(revd[t], axis=-1)[..., :per].astype(bool) if t in revd else False)
-        if folded[t].any() and not after.any():
-            lost.append(t)
-        has = after.any(-1)
-        for k in (0, 1):
-            kept_pairs[k] += int(has[kind_of[t] == k].sum())
-    np.savez_compressed(args.revd_output, format=np.array("masks"),
-                        **{f"t{t}_reject_mask": m for t, m in revd.items()})
-    total = max(counts_rd["near"], 1)
-    revd_report = {"near_cells_generated": counts_rd["near"],
-                   "shares": {m: {r: round(counts_rd[f"{m}_{r}"] / total, 4) for r in RULES}
-                              for m in ("s2", "revd", "union")},
-                   "cells_newly_cleared_in_the_current_table": int(sum(
-                       int(np.unpackbits(m, axis=-1)[..., :per].sum()) for m in revd.values())),
-                   "rows_with_near_before": sum(int(folded[t].any()) for t in rows_of),
-                   "rows_losing_their_last_near_cell": lost,
-                   "near_pairs_after": {"self_stable": kept_pairs[0], "hand_supported": kept_pairs[1],
-                                        "all": kept_pairs[0] + kept_pairs[1]}}
-    for report, path in ((posture_report, args.report_posture), (revd_report, args.report_revd)):
-        if path is not None:
-            path.write_text(json.dumps(report, indent=1))
-    print(json.dumps({"posture": posture_report, "posture_revd": revd_report, "files": len(used),
-                      "workers": workers, "evaluate_s": round(eval_s, 1),
-                      "total_s": round(time.time() - started, 1)}, indent=1), flush=True)
+    {"work": work, "collect": collect}[args.command](args)
     return 0
 
 

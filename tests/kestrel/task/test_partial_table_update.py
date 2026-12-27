@@ -63,7 +63,8 @@ def test_arm_merge_keeps_reused_rows_and_takes_stale_rows_from_the_update(tmp_pa
     base = _start_table(tmp_path / "base.npz", [1, 2, 3, 5], 0, "old")
     update = _start_table(tmp_path / "update.npz", [2, 4], 1, "new")
     sources = {"base": {"table": "base.npz"}, "update": {"table": "update.npz"}}
-    entries, metadata = mat.merge_start_tables(base, update, [1, 2, 3, 4], [2, 4], "new", sources)
+    keys = {"1": "key1_0", "2": "key2_1", "3": "key3_0", "4": "key4_1"}
+    entries, metadata = mat.merge_start_tables(base, update, keys, [2, 4], "new", sources)
     starts.write_arm_start_table(tmp_path / "merged.npz", entries, metadata)
     merged = starts.read_entries(tmp_path / "merged.npz")
     assert merged[0]["target_ids"] == [1, 2, 3, 4] and merged[0]["target_set"] == "new"

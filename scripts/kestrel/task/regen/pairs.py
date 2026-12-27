@@ -53,6 +53,10 @@ def _targets(targets: list[int]) -> list[tuple]:
     ts, path, per, levels, slot_of, given = (_STATE[k] for k in ("ts", "path", "per", "levels", "slot_of", "given"))
     out = []
     entries = s.read_entries(path, targets)[1]
+    if given is not None:  # the rows of each target, in their order
+        order = np.argsort(given["target_id"], kind="stable")
+        ids, first = np.unique(given["target_id"][order], return_index=True)
+        rows_of = dict(zip(ids.tolist(), np.split(order, first[1:])))
     for t in targets:
         d = entries[int(t)]
         near = np.unpackbits(d["near_mask"], axis=-1)[..., :per].astype(bool)
@@ -64,8 +68,8 @@ def _targets(targets: list[int]) -> list[tuple]:
             rng = np.random.default_rng(int(t) % (2 ** 32))
             cells = np.array([rng.choice(np.flatnonzero(near[a, b])) for a, b in zip(o, l)])
         else:
-            mine = given["target_id"] == int(t)
-            if not mine.any():
+            mine = rows_of.get(int(t))
+            if mine is None:
                 continue
             o, l, cells = (given[k][mine].astype(np.int64) for k in ("orientation", "level", "cell"))
             if ((o < 0) | (o >= near.shape[0]) | (l < 0) | (l >= near.shape[1]) | (cells < 0)

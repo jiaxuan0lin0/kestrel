@@ -59,9 +59,6 @@ from manipulation.tasks.kestrel.core.task_state.tracker import (
     TaskStateTracker,
 )
 from manipulation.tasks.kestrel.core.scene.scene_cfg import (
-    INITIAL_HAND_ROOT_QUATERNION_XYZW,
-)
-from manipulation.tasks.kestrel.core.scene.scene_cfg import (
     OBJECT_INITIAL_POSITION_M,
 )
 
@@ -180,12 +177,6 @@ def test_open_hand_points_are_the_link_origins_below_the_palm():
 
 
 def test_palm_down_is_the_articulation_roots_orientation():
-    torch.testing.assert_close(
-        torch.tensor(PALM_DOWN_QUATERNION_XYZW),
-        torch.nn.functional.normalize(
-            torch.tensor(INITIAL_HAND_ROOT_QUATERNION_XYZW), dim=0
-        ),
-    )
     down = matrix_from_quat(
         torch.tensor([PALM_DOWN_QUATERNION_XYZW], dtype=torch.float64)
     )[0]

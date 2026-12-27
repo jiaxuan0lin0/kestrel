@@ -55,7 +55,7 @@ class Stage:
     split_direction: bool
 
 
-STAGES = (Stage(48000, 1536, 0.0008, 0.00016, 0.0, False), Stage(3000, 1024, 0.00016, 0.00008, 0.5, True))
+STAGES = (Stage(144000, 1536, 0.0008, 0.00016, 0.0, False), Stage(9000, 1024, 0.00016, 0.00008, 0.5, True))
 WARM_UP = 600
 WEIGHT_DECAY = 1.0e-4
 MAX_GRADIENT = 1.0

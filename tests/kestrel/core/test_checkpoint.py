@@ -210,7 +210,7 @@ def test_provenance_events_are_deterministic_and_do_not_mutate_input(monkeypatch
     monkeypatch.setattr(provenance, 'git_revision', lambda: 'revision')
     assert provenance.started(0) == provenance.started(0)
     details = {'setting': {'from': 1, 'to': 2}}
-    event = provenance.amended('model.pt', 'digest', 7, details)
+    event = provenance.amended('model.pt', 7, details)
     details['setting']['to'] = 3
     assert event['amendments']['setting']['to'] == 2
     assert not {'created', 'time', 'timestamp'} & event.keys()
@@ -259,7 +259,7 @@ def _contract_runner(monkeypatch, extension):
         Built,
     )
     for name in ('hand_stops_contract', 'hand_feedforward_contract', 'hand_feedforward_scales_contract',
-                 'base_actuation_contract', 'dataset_objects_contract', 'control_rate_contract'):
+                 'arm_actuation_contract', 'dataset_objects_contract', 'control_rate_contract'):
         monkeypatch.setattr(module, name, lambda value, **options: {})
     monkeypatch.setattr(module, 'hand_control_cost_entries', lambda state, rewards: {})
     fields = ('hand_table_allowance_n', 'hand_table_sustained_limit_n', 'sustained_limit_window_s',

@@ -217,39 +217,9 @@ class ContinuationStates:
         if len(state['uid']) > self.arena_rows:
             raise ValueError(f'Continuation pool rows exceed the capacity of {self.arena_rows}')
 
-    def validate_rows(self, state, rank):
-        """Raise unless ``state``'s rows (a state_dict's) are rows this pool can index exactly as saved: every field
-        one row per uid, the targets and uids int64, every row's target one of the pool's, the rows grouped by target in
-        the index's slot order (_index's segments: start = cumsum(count) - count), at most ``capacity`` rows per target,
-        at most ``arena_rows`` rows, and every uid unique and of this ``rank`` (make_uid). Reads the two id columns only
-        (on the CPU)."""
-        from manipulation.tasks.kestrel.task.pool.core import UID_RANK_MODULUS
-
-        self.validate_state_dict(state)
-        target, uid = state['target'], state['uid']
-        if not (isinstance(target, torch.Tensor) and isinstance(uid, torch.Tensor) and target.dtype == torch.int64
-                and uid.dtype == torch.int64 and target.ndim == 1 and uid.shape == target.shape):
-            raise ValueError('Continuation pool rows need int64 target and uid columns of one length')
-        count = len(uid)
-        if any(not isinstance(state[name], torch.Tensor) or len(state[name]) != count for name in self.FIELDS):
-            raise ValueError('Continuation pool rows have fields of different lengths')
-        if not count:
-            return
-        ids = torch.tensor(self.index.target_ids, dtype=torch.int64)
-        slots = torch.searchsorted(ids, target.cpu()).clamp_max(len(ids) - 1)
-        if not bool((ids[slots] == target.cpu()).all()):
-            raise ValueError('Continuation pool rows hold targets this pool does not own')
-        if not bool((slots[1:] >= slots[:-1]).all()):
-            raise ValueError('Continuation pool rows are not grouped by target in the pool\'s slot order')
-        if int(torch.bincount(slots, minlength=len(ids)).max()) > self.capacity:
-            raise ValueError(f'Continuation pool rows exceed {self.capacity} per target')
-        uid = uid.cpu()
-        if not bool((uid % UID_RANK_MODULUS == int(rank)).all()) or len(torch.unique(uid)) != count:
-            raise ValueError(f'Continuation pool rows have uids that are not unique or not of rank {rank}')
-
     def load_state_dict(self, state):
-        """The rows of ``state`` (a state_dict) as saved: members and order (validate_rows checked them), in slots
-        0 .. rows - 1 (a large field block by block)."""
+        """The rows of ``state`` (a state_dict) as saved: members and order, in slots 0 .. rows - 1 (a large field block
+        by block)."""
         self.validate_state_dict(state)
         count = len(state['uid'])
         for name in self.small:

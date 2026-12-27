@@ -27,8 +27,8 @@ class DistributedPart(Protocol):
     def after_synchronize(self) -> None: ...
 
 
-# A rank-local resume's status words (exchange_load_status): the rank's error flag, then the words its ranks compare.
-LOAD_STATUS_WORDS = 14
+# A rank-local resume's status words (exchange_load_status): the rank's error flag, then the pool rows it restored.
+LOAD_STATUS_WORDS = 2
 
 
 def exchange_load_status(device, status: torch.Tensor) -> tuple[list[int], list[list[int]]]:

@@ -184,13 +184,11 @@ def _avail(cells_rungs):
     return out
 
 
-def _write_unit(args, name: str, rows, avail, reject, flags=None, settings=SETTINGS, held=None, queued=None):
-    """A unit's queued file (the pair file at ``rows``, or ``queued``) and its outputs (held on ``held``: by default the
-    queued columns), the judge's per-cell entries ``avail`` (n, START_BINS, len(LADDER))."""
+def _write_unit(args, name: str, rows, avail, reject, flags=None):
+    """A unit's output, with the judge's per-cell entries ``avail`` (n, START_BINS, len(LADDER))."""
     rows = np.asarray(rows)
     n = len(rows)
     columns = {k: v[rows] for k, v in args.pairs.items()}
-    np.savez(args.queue / "units" / f"{name}.npz", row=rows, **(queued or columns))
     d = args.output_dir / name
     d.mkdir(parents=True)
     avail = np.asarray(avail)
@@ -199,12 +197,11 @@ def _write_unit(args, name: str, rows, avail, reject, flags=None, settings=SETTI
             "low_margin": np.zeros((n, 3), bool), "force_rule_1126": np.zeros((n, 3), bool),
             **{k: np.full((n, 3), -1) for k in ("review_kind", "review_side", "review_point", "review_row",
                                                  "review_tick")}}
-    queued_cols = {f"queued_{k}": v for k, v in {"row": rows, **(held or columns)}.items()}
     np.savez(d / "hold.npz", row=rows, **{k: columns[k] for k in nsf.GROUP_KEYS + ("kind", "lift_m")},
              accepted=has.any(1), reject=np.asarray(reject), suspended=columns["lift_m"] > 0, avail=avail,
              rung=np.where(has, avail.argmax(-1), NO_RUNG).astype(np.uint8), scales=np.tile(LADDER, (n, 1)),
              best_rung=np.zeros(n, np.int64), closeness=np.zeros(n), row_names=np.array(ROWS),
-             settings=np.array(json.dumps(settings, sort_keys=True)), **queued_cols, **(none | (flags or {})))
+             settings=np.array(json.dumps(SETTINGS, sort_keys=True)), **(none | (flags or {})))
     (d / "summary.json").write_text(json.dumps({"holds": 1, "elapsed_s": 1.0}))
 
 
@@ -255,33 +252,10 @@ def test_a_group_shares_per_cell_the_rung_keeping_most_of_its_cells_and_drops_a_
     assert np.load(m / "all_hold.npz")["reject_shared"].tolist() == [-1, -1, group_rung, group_rung, -1, group_rung, -1]
 
 
-@pytest.mark.parametrize("fault", ["missing", "extra", "rows", "duplicate", "stale_held", "stale_queue", "settings",
-                                   "manifest_rows"])
-def test_the_merge_refuses_outputs_that_do_not_match_its_queue(tmp_path, fault):
-    """Codex p3b2 High 4: every output exactly once, held on its queued unit, the queued units the manifest's pair file
-    at their rows and together its rows, one set of settings."""
-    args = _queue(tmp_path, [(5, 0, 0, 1), (5, 0, 0, 2)], [0.0, 0.0], units=2)
-    common = dict(avail=_avail([()]), reject=[3])
-    _write_unit(args, "u0000", rows=[0], **common)
-    if fault != "missing":
-        other = {k: v[[1]] for k, v in args.pairs.items()}
-        if fault == "stale_held":  # held on other targets than the queued unit (an output of an older queue)
-            other_held = dict(other, target_id=np.array([811]))
-            _write_unit(args, "u0001", rows=[1], held=other_held, **common)
-        elif fault == "stale_queue":  # the queued unit is not the pair file at its rows
-            _write_unit(args, "u0001", rows=[1], queued=dict(other, target_id=np.array([812])), **common)
-        elif fault == "settings":
-            _write_unit(args, "u0001", rows=[1], settings=dict(SETTINGS, probe=True), **common)
-        else:
-            _write_unit(args, "u0001", rows=[0 if fault == "duplicate" else 1], **common)
-    if fault == "extra":
-        (args.output_dir / "u0002").mkdir()
-    if fault == "rows":
-        np.savez(args.queue / "units" / "u0001.npz", row=np.asarray([0]), **{k: v[[0]] for k, v in args.pairs.items()})
-    if fault == "manifest_rows":
-        made = json.loads((args.queue / ".made").read_text())
-        (args.queue / ".made").write_text(json.dumps(dict(made, rows=3)))
-    with pytest.raises(SystemExit):
+def test_the_merge_needs_every_pair_row(tmp_path):
+    args = _queue(tmp_path, [(5, 0, 0, 1), (5, 0, 0, 2)], [0.0, 0.0])
+    _write_unit(args, "u0000", rows=[0], avail=_avail([()]), reject=[3])
+    with pytest.raises(SystemExit, match="1 of 2 pair rows"):
         nsf.merge(args)
 
 

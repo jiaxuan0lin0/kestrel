@@ -86,6 +86,7 @@ dependencies = [
     "imgui-bundle>=1.93.101",
     "typing-extensions>=4.15.0",
     # ----- this project -----
+    "kestrel-native",  # native/, in Rust: uv builds it, train/setup.sh installs the compiler
     "PyYAML>=6.0",
     "moviepy>=1.0.3,<2.0.0.dev0",
     "imageio>=2.37",
@@ -147,6 +148,7 @@ python-preference = "only-managed"
 # Support for MuJoCo 4.2: the head of pull request 6147, not merged yet.
 newton = { git = "https://github.com/newton-physics/newton.git", rev = "dbba5bd94cf10e3a68d162abbf340aae617eeefe" }
 ovstorage = { index = "pypi-public" }
+kestrel-native = { path = "native" }
 torch = [{ index = "pytorch-cu130", extra = "cu130" }, { index = "pytorch-cpu", extra = "cpu" }]
 torchvision = [{ index = "pytorch-cu130", extra = "cu130" }, { index = "pytorch-cpu", extra = "cpu" }]
 isaaclab = { path = "third_party/IsaacLab/source/isaaclab", editable = true }

@@ -27,7 +27,6 @@ from manipulation.tasks.kestrel.core.scene.object_catalog import (
     dataset_object_spawn_cfg,
 )
 from manipulation.tasks.kestrel.core.scene.scene_cfg import (
-    ArmTabletopSceneCfg,
     TabletopSceneCfg,
 )
 from manipulation.tasks.kestrel.core.targets.build_geometry import DEX_CUBE_EDGE_M
@@ -57,14 +56,9 @@ class SimulationCfg(sim_utils.SimulationCfg):
     visualizer_cfgs: list[VisualizerCfg] = [video_visualizer_cfg()]
 
 
-def _tabletop_scene() -> TabletopSceneCfg:
-    """The floating-hand stages' scene."""
-    return TabletopSceneCfg(num_envs=4096, env_spacing=2.0, replicate_physics=True)
-
-
-def arm_tabletop_scene() -> ArmTabletopSceneCfg:
+def tabletop_scene() -> TabletopSceneCfg:
     """The FR3-mounted hand at the box table."""
-    return ArmTabletopSceneCfg(num_envs=4096, env_spacing=2.0, replicate_physics=True)
+    return TabletopSceneCfg(num_envs=4096, env_spacing=2.0, replicate_physics=True)
 
 
 @configclass
@@ -79,7 +73,7 @@ class TabletopHandEnvCfg(ManagerBasedRLEnvCfg):
         origin_type="env",
         env_index=0,
     )
-    scene: TabletopSceneCfg = _tabletop_scene()
+    scene: TabletopSceneCfg = tabletop_scene()
     actions: ActionsCfg = ActionsCfg()
 
     decimation: int = DECIMATION
@@ -187,7 +181,7 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
         # Its reset places the spawned DexCube upright at the recorded position (no catalog): every row must rest so.
         require_frozen_scene(target_set, selected_targets)
         # Preserve the explicitly recorded original scene and its observation scale.
-        original = _tabletop_scene().object
+        original = tabletop_scene().object
         cfg.scene.object = original.replace(init_state=original.init_state.replace(pos=tuple(profiles[0]["initial_position_m"])))
         cfg.actions.task_state.object_catalog = ()
         # No catalog volume: the frozen scene keeps its USD mass (core/scene/object_density.py).
@@ -371,7 +365,7 @@ def configure_dataset_objects(cfg: TabletopHandEnvCfg, specs, targets, *,
     )
 
 
-__all__ = ['arm_tabletop_scene', 'DECIMATION', 'OBJECT_PLACEMENTS', 'PHYSICS_FREQUENCY_HZ', 'SimulationCfg',
+__all__ = ['DECIMATION', 'OBJECT_PLACEMENTS', 'PHYSICS_FREQUENCY_HZ', 'SimulationCfg',
            'TabletopHandEnvCfg', 'configure_targets', 'disjoint_object_shards', 'ensure_configured_targets',
            'require_frozen_rest', 'require_rank_local_shards']
 

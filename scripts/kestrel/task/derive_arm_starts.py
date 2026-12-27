@@ -154,10 +154,8 @@ def controls(beyond_cap: bool = False) -> dict:
                   "child_rot_wxyz": list(geometry.FR3_CHILD_ROT_WXYZ), "flange_m": geometry.FR3_FLANGE_OFFSET_M,
                   "mount": {"name": geometry.HAND_MOUNT.name, "rotation": rotation.round(12).tolist(),
                             "translation_m": translation.round(12).tolist(), "adapter": geometry.HAND_MOUNT.adapter,
-                            "adapter_sha256": (None if geometry.HAND_MOUNT.adapter is None else
-                                               _sha256(geometry.PROJECT_ROOT / geometry.HAND_MOUNT.adapter))},
-                  "boxes": [[name, center.round(12).tolist(), r.round(12).tolist(), size.round(12).tolist()]
-                            for name, center, r, size, _ in geometry.bracket_boxes_link8()],
+                            "adapter_sha256": _sha256(geometry.PROJECT_ROOT / geometry.HAND_MOUNT.adapter)},
+                  "boxes": [],  # the bracket has no box colliders; part of the finished tables' record
                   "table_colliders": [[name, frame] for name, frame, _, _ in table_polytopes()],
                   "outside_floor_m": OUTSIDE_TABLE_FLOOR_M,
                   "self_collision": {"margin_m": SELF_COLLISION_MARGIN_M, "pairs": [list(p) for p in pairs],

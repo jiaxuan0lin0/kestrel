@@ -33,7 +33,7 @@ A rank keeps and restores the rows it recorded; no row moves between ranks.
 at any age. `Loss/continuation_pool_restore/no_stored_state_share` is the share
 of restores that found no row on their rank and started as an original episode.
 
-The rows of a rank take, on the GPU and in its rows file of a checkpoint, at most
+The rows of a rank take, on the GPU, at most
 
     (rows per target on a rank * targets on the rank + young_row_reserve) * 96.8 KB
 
@@ -44,8 +44,8 @@ With 10,000 targets and the default reserve, in GB:
 | `sharded`, per rank | 16.5 | 8.7 | 4.8 | 2.9 | 1.9 | 1.5 |
 | `replicated`, per rank | 16.5 | 8.7 | 4.8 | 2.9 | 1.9 | 1.9 |
 
-Every checkpoint writes the rows files of all ranks (at most 23 GB on 8) and
-then removes the previous ones; choose `agent.save_interval` accordingly.
+A checkpoint stores the rows compressed, at a little more than half of this
+size, and then removes the previous ones.
 
 ## Traffic between the ranks
 

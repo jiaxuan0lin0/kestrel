@@ -66,8 +66,10 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import kestrel_native
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -76,6 +78,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 COLUMNS = ("target_id", "orientation", "level", "cell", "kind", "tilt_deg", "lift_m", "touching", "object_position",
            "object_quaternion_xyzw", "arm_q", "ik_ok", "hand_q")
 GROUP_KEYS = ("target_id", "orientation", "level", "cell")
+# What the merge reads of every held row; the per-rung flags only of the kept ones.
+ROW_KEYS = GROUP_KEYS + ("kind", "lift_m", "accepted", "reject", "suspended", "avail", "best_rung", "closeness")
 
 from manipulation.tasks.kestrel.core.mdp import start_bins  # noqa: E402
 from manipulation.tasks.kestrel.task.tools.near_hold_check import (  # noqa: E402
@@ -615,113 +619,56 @@ def summary(unit: dict, out: dict) -> dict:
 # ------------------------------------------------------------------------------------------------------------ merge
 
 
-def _same(a: np.ndarray, b: np.ndarray) -> bool:
-    a, b = np.asarray(a), np.asarray(b)
-    if a.shape != b.shape or a.dtype.kind != b.dtype.kind:
-        return False
-    return bool(np.array_equal(a, b, equal_nan=a.dtype.kind == "f"))
-
-
-def read_units(q: Path, output_dir: Path) -> tuple[list[dict], list[dict], list[str], dict]:
-    """Every unit of the queue's manifest, each output exactly once and bound to its inputs (Codex p3b2 High 4): its
-    queued columns as held equal to the queued unit's, the queued units equal to the manifest's pair file at their
-    rows and together exactly the manifest's rows, one set of settings (run_settings) and one contact row list over all
-    units; no output without a queued unit (a stale or foreign output refuses the merge). Returns the parts, the unit
-    reports, the row names and the settings."""
-    left = list((q / "todo").glob("*.txt")) + list((q / "running").glob("*.txt"))
-    if left:
-        raise SystemExit(f"{len(left)} units not done")
+def read_units(q: Path, output_dir: Path) -> tuple[list[Path], list[np.ndarray], dict, list[str], dict]:
+    """The outputs of a queue's units: their files, the pair rows of each, every row's ROW_KEYS in pair-file order, the
+    contact row names and the settings of the holds."""
     made = json.loads((q / ".made").read_text())
-    names = [f"u{k:04d}" for k in range(int(made["units"]))]
-    found = sorted(p.name for p in output_dir.glob("u*") if p.is_dir())
-    if found != names:
-        raise SystemExit(f"outputs {found[:3]}... do not match the queue's {len(names)} units {names[:3]}...")
-    keys = GROUP_KEYS + ("kind", "lift_m", "accepted", "reject", "suspended", "row", "rung", "avail", "scales",
-                         "best_rung", "closeness", "force_rule_1126") + FLAG_KEYS
-    with np.load(made["pairs"], allow_pickle=False) as data:
-        pairs = {k: np.asarray(data[k]) for k in COLUMNS}
-    parts, reports, row_names, settings = [], [], set(), set()
-    for name in names:
-        with np.load(q / "units" / f"{name}.npz", allow_pickle=False) as data:
-            queued = {k: np.asarray(data[k]) for k in data.files}
-        if set(queued) != {"row", *COLUMNS} or not all(_same(queued[k], pairs[k][queued["row"]]) for k in COLUMNS):
-            raise SystemExit(f"{name}: the queued unit is not the manifest's pair file at its rows")
-        with np.load(output_dir / name / "hold.npz", allow_pickle=False) as data:
-            held = {k[len("queued_"):]: np.asarray(data[k]) for k in data.files if k.startswith("queued_")}
-            part = {k: np.asarray(data[k]) for k in keys}
-            row_names.add(tuple(str(b) for b in data["row_names"]))
-            settings.add(str(data["settings"]))
-        if set(held) != set(queued) or not all(_same(held[k], queued[k]) for k in queued):
-            raise SystemExit(f"{name}: the output was held on other inputs than the queued unit")
-        if not np.array_equal(part["row"], queued["row"]):
-            raise SystemExit(f"{name}: the output's rows are not the queued unit's")
-        parts.append(part)
-        reports.append(json.loads((output_dir / name / "summary.json").read_text()))
-    if len(settings) != 1:
-        raise SystemExit(f"the units were held with different settings: {sorted(settings)}")
-    if len(row_names) != 1:
-        raise SystemExit("the units were held on different contact row lists")
-    rows = np.concatenate([p["row"] for p in parts])
-    if len(np.unique(rows)) != len(rows):
-        raise SystemExit("a pair row is in two units")
-    if len(rows) != int(made["rows"]):
-        raise SystemExit(f"the units hold {len(rows)} rows, the manifest {made['rows']}")
-    return parts, reports, list(row_names.pop()), json.loads(settings.pop())
+    files = [output_dir / f"u{k:04d}" / "hold.npz" for k in range(int(made["units"]))]
+    n = int(made["rows"])
+    with np.load(files[0], allow_pickle=False) as data:
+        row_names, settings = [str(b) for b in data["row_names"]], json.loads(str(data["settings"]))
+        columns = {k: np.empty((n, *data[k].shape[1:]), data[k].dtype) for k in ROW_KEYS}
+    held = np.zeros(n, bool)
 
+    def read(file: Path) -> np.ndarray:
+        with np.load(file, allow_pickle=False) as data:
+            row = data["row"]
+            for k, column in columns.items():
+                column[row] = data[k]
+        held[row] = True
+        return row
 
-def group_rungs(gid: np.ndarray, G: int, avail: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The (target, orientation, level) groups' shared rungs (G, B) (NO_RUNG: none) and the kept held cells (n,), from
-    the held cells' usable (cell, rung) entries ``avail`` (n, B, K). Per physics cell the rung at which the most of the
-    group's held cells are usable, the smallest such (Codex p3b2 Medium 9); a held cell is kept when it is usable at its
-    group's rung in every physics cell where the group has one. A group with rungs but no kept cell drops the rung of
-    its physics cell with the fewest usable held cells (the smallest cell index on a tie) and is checked again (at most
-    B rounds). With one held cell per group (the representatives) the rungs are the cell's own smallest ones."""
-    n, B, K = avail.shape
-    counts = np.zeros((G, B, K), np.int64)
-    np.add.at(counts, gid, avail.astype(np.int64))
-    rung = np.where(counts.max(-1) > 0, counts.argmax(-1), start_bins.NO_RUNG)
-    for _ in range(B):  # the physics cells: a fixed small count
-        has = rung != start_bins.NO_RUNG
-        at = np.minimum(rung, K - 1)[gid]  # (n, B)
-        usable = avail[np.arange(n)[:, None], np.arange(B)[None], at] | ~has[gid]
-        kept = usable.all(1) & has[gid].any(1)
-        group_kept = np.zeros(G, bool)
-        np.logical_or.at(group_kept, gid, kept)
-        stuck = np.flatnonzero(has.any(1) & ~group_kept)
-        if not len(stuck):
-            break
-        support = np.take_along_axis(counts[stuck], np.minimum(rung[stuck], K - 1)[..., None], -1)[..., 0]
-        support = np.where(has[stuck], support, np.iinfo(np.int64).max)
-        rung[stuck, support.argmin(1)] = start_bins.NO_RUNG
-    return rung.astype(np.uint8), kept
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        rows = list(pool.map(read, files))
+    if not held.all():
+        raise SystemExit(f"{int((~held).sum())} of {n} pair rows are in no unit")
+    return files, rows, columns, row_names, settings
 
 
 def merge(args) -> None:
     """The fold's inputs from the units (module docstring). A (target, orientation, level) group's held cells share one
-    rung per physics cell (group_rungs); a held cell is kept when usable at them, an accepted cell that is not is
+    rung per physics cell (native/src/rungs.rs); a held cell is kept when usable at them, an accepted cell that is not is
     dropped with the cause group_rung. A group without a kept cell is rejected whole (``cell`` -1), the IK list when
     none of its cells had an arm solution; a held cell that is not kept in a kept group is rejected by itself.
     ``--siblings``: the units hold sibling cells of dropped groups (near_siblings.py): the kept cells are the keep list.
     Every kept group gets one rung row (0 in every cell on the table, at least one rung when held up)."""
     from manipulation.tasks.kestrel.core.mdp.arm_starts import feedforward_metadata
 
-    q = args.queue
-    parts, reports, row_names, settings = read_units(q, args.output_dir)
-    allh = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
-    order = np.argsort(allh["row"], kind="stable")
-    allh = {k: v[order] for k, v in allh.items()}
-    n = len(allh["row"])
-    group = np.stack([allh[k].astype(np.int64) for k in GROUP_KEYS[:3]], 1)
-    keys, gid = np.unique(group, axis=0, return_inverse=True)
-    gid = gid.reshape(-1)
+    files, unit_rows, allh, row_names, settings = read_units(args.queue, args.output_dir)
+    n = len(allh["cell"])
+    cols = {k: allh[k].astype(np.int64) for k in GROUP_KEYS}
+    # One number per (target, orientation, level) group, in their order.
+    number = (cols["target_id"] << 20) | (cols["orientation"] << 4) | cols["level"]
+    _, first, gid = np.unique(number, return_index=True, return_inverse=True)
+    keys = np.stack([cols[k][first] for k in GROUP_KEYS[:3]], 1)
     G = len(keys)
-    rung, kept = group_rungs(gid, G, allh["avail"])
+    rung, kept = kestrel_native.group_rungs(gid, G, allh.pop("avail"), start_bins.NO_RUNG)
     group_kept = np.zeros(G, bool)
-    np.logical_or.at(group_kept, gid, kept)
+    group_kept[gid[kept]] = True
     reject = np.where(kept, -1, np.where(allh["accepted"], CAUSES.index("group_rung"), allh["reject"]))
     ik_row = reject == CAUSES.index("ik_fallback")
     group_all_ik = np.ones(G, bool)
-    np.logical_and.at(group_all_ik, gid, ik_row)
+    group_all_ik[gid[~ik_row]] = False
     lift = np.zeros(G)
     np.maximum.at(lift, gid, allh["lift_m"])
     usable = rung != start_bins.NO_RUNG
@@ -730,9 +677,8 @@ def merge(args) -> None:
         raise SystemExit("a kept group without its rungs (0 on the table, one held up) or a dropped one with one")
     m = args.merged
     m.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(m / "all_hold.npz", **allh, accepted_shared=kept, rung_shared=rung[gid],
-                        reject_shared=reject, reject_causes=np.array(CAUSES))
-    cols = {k: allh[k].astype(np.int64) for k in GROUP_KEYS}
+    np.savez(m / "all_hold.npz", row=np.arange(n), **allh, accepted_shared=kept, rung_shared=rung[gid],
+             reject_shared=reject, reject_causes=np.array(CAUSES))
     whole = ~group_kept
     cell_reject = group_kept[gid] & ~kept
     for name, groups, cells in (("physics_rejects.npz", whole & ~group_all_ik, cell_reject & ~ik_row),
@@ -750,11 +696,22 @@ def merge(args) -> None:
              start_bins=np.array(json.dumps(ff["start_bins"], sort_keys=True)))
     # The review flags of every kept cell at its group's largest rung (user 12-18: recheck the flagged rows after the
     # Newton references land); never read by the fold.
-    rows = np.flatnonzero(kept)
+    rows, place = np.flatnonzero(kept), np.cumsum(kept) - 1
     top = np.where(usable, rung, 0).max(1)[gid[rows]].astype(np.int64)
-    flag = {k: allh[k][rows, top] for k in FLAG_KEYS + ("force_rule_1126",)}
+    with np.load(files[0], allow_pickle=False) as data:
+        flag = {k: np.empty(len(rows), data[k].dtype) for k in FLAG_KEYS + ("force_rule_1126",)}
+
+    def read_flags(file: Path, row: np.ndarray) -> None:
+        mine = np.flatnonzero(kept[row])
+        at = place[row[mine]]
+        with np.load(file, allow_pickle=False) as data:
+            for k, column in flag.items():
+                column[at] = data[k][mine, top[at]]
+
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        list(pool.map(read_flags, files, unit_rows))
     row = flag["review_row"]
-    np.savez(m / "review_flags.npz", **{k: cols[k][kept] for k in GROUP_KEYS}, row=allh["row"][kept],
+    np.savez(m / "review_flags.npz", **{k: cols[k][kept] for k in GROUP_KEYS}, row=rows,
              suspended=allh["suspended"][kept], rung=top, **flag,
              review_row_name=np.where(row >= 0, np.asarray(row_names, dtype=str)[np.maximum(row, 0)], ""),
              review_kinds=np.array(REVIEW_KINDS), review_sides=np.array(REVIEW_SIDES))
@@ -774,6 +731,7 @@ def merge(args) -> None:
               "suspended_kept_low_margin": int((flag["low_margin"] & allh["suspended"][kept]).sum()),
               "suspended_kept_old_rule_reject": int((flag["force_rule_1126"] & allh["suspended"][kept]).sum()),
               "settings": settings}
+    reports = [json.loads(file.with_name("summary.json").read_text()) for file in files]
     report["holds"] = int(sum(u["holds"] for u in reports))
     report["unit_elapsed_s"] = round(sum(u["elapsed_s"] for u in reports), 1)
     (m / "summary.json").write_text(json.dumps(report, indent=1))

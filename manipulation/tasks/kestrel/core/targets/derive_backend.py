@@ -34,7 +34,7 @@ def implementation_contract(source_root, overlay_root):
         if label == "native":
             # Hand geometry and contact classification also depend on immutable
             # non-Python inputs; object USD/geometry hashes are already per-job.
-            for prefix in ("assets/robots/h22_wave", "assets/robots/h22_floating", "assets/scenes"):
+            for prefix in ("assets/robots/h22_wave", "assets/scenes"):
                 for path in sorted((root / prefix).rglob("*")):
                     if path.is_file():
                         manifest[label + "/" + str(path.relative_to(root))] = sha256_file(path)

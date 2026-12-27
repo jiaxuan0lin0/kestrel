@@ -11,12 +11,11 @@ continuation pool around a fake codec:
   every log ONE gather_object (all_gather + gather), every save point ONE all_gather and ONE broadcast, every resume
   ONE all_gather of the load status, every setup ONE all_gather - the same on every rank, also when a rank fails;
 - save -> resume restores each rank's sampler, pool rows and counters and generator states exactly: the resumed run
-  continues bit for bit; an older checkpoint (its rows files removed after a later model file was published) resumes
-  with an EMPTY pool on every rank; a missing rows file of the latest checkpoint, a checkpoint of another world size,
-  padding or object sharding, a shard whose digest is not the model's, a model whose iteration is not its shards' and a
-  mix of restored and emptied ranks are refused on every rank together, and the runner then refuses to save or train;
-  a failed save point (a shard or the model file) keeps the latest published checkpoint whole; Isaac Lab's --resume
-  resolves the latest model file, never a shard or rows file;
+  continues bit for bit; an older checkpoint of the folder (a rank keeps its newest rows only) resumes with an EMPTY
+  pool; a missing shard and a checkpoint of another world size, padding or object sharding are refused on every rank
+  together, and the runner then refuses to save or train; a failed save point leaves the previous checkpoint whole;
+  Isaac Lab's --resume resolves the latest model file, never a shard or rows file;
+- at a multiple of agent.keep_interval the earlier checkpoints of the run go, those of another run stay;
 - a failure on one rank at the setup, a boundary (the sampler, the pool merge, the rollout's NaN flags, the pool's
   exact-capture flags), a save point or a log (a part that fails to build or to pickle) raises on every rank
   together."""
@@ -26,7 +25,6 @@ import copy
 import glob
 import os
 import random
-import shutil
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -268,7 +266,7 @@ def _runner(rank, world_size, log_dir, *, layout=LAYOUT, shards=SHARDS, setup_fa
                                  load=lambda loaded, load_cfg, strict: True)
     runner._sapg = None
     runner.device = "cpu"
-    runner.cfg = {"save_interval": 2}
+    runner.cfg = {"save_interval": 2, "keep_interval": 1000}
     runner.is_distributed = world_size > 1
     runner.gpu_global_rank, runner.gpu_world_size = rank, world_size
     runner.logger = SimpleNamespace(log_dir=str(log_dir), save_model=lambda path, iteration: None)
@@ -279,6 +277,7 @@ def _runner(rank, world_size, log_dir, *, layout=LAYOUT, shards=SHARDS, setup_fa
     contract = copy.deepcopy(CONTRACT)
     contract["training"]["advantage_scale"] = (runner._advantage_scale.contract() if scale
                                                 else dict(NO_ADVANTAGE_SCALE_CONTRACT))
+    contract["training"]["rank_local"] = dict(layout)
     runner._contract, runner._contract_sources = copy.deepcopy(contract), {}
     runner.build_contract = lambda: (copy.deepcopy(contract), {})
     runner.validate_before_save = lambda: None
@@ -455,6 +454,7 @@ def _save(runner, iteration, counter=None):
         assert counter.take() == {"all_gather": 1, "broadcast": 1}, "a save point is one all_gather and one broadcast"
     path = os.path.join(runner.logger.log_dir, f"model_{iteration}.pt")
     runner.save(path)
+    runner._finish_rows()
     assert runner.take_pending_failure() is None
     assert counter is None or counter.take() == {}
     dist.barrier()
@@ -470,6 +470,13 @@ def _resolved(path):
 
     return os.path.basename(get_checkpoint_path(os.path.dirname(path), re.escape(os.path.basename(path)) + "$",
                                                 "model_.*.pt"))
+
+
+def _rows(folder, rank=0):
+    """The updates of the rank's rows files in a run folder."""
+    from manipulation.tasks.kestrel.task.course.rank_local import rows_files
+
+    return sorted(rows_files(os.path.join(folder, "model_0.pt"), rank))
 
 
 def _failing_write(write, match):
@@ -493,16 +500,15 @@ def _resume_worker(rank, path):
         runner._advantage_scale.fits = 5
         model = _save(runner, 2, counter)
         saved = _state(runner)
-        assert saved["pool"]["rows"]["count"] > 0
-        rows_2 = runner._own_rows[0]
-        shutil.copy(rows_2, f"{rows_2}.copy")
+        assert len(saved["rows"]["uid"]) > 0
+        assert _rows(path, rank) == [2]
         for update in (2, 3):
             _update(runner, update)
         _save(runner, 4)
         latest = _state(runner)
-        # The later model published, each rank removed its rows file of the earlier save point; the shards stay, in
-        # rank_shards/, and --resume takes the latest model file.
-        assert not rows_2.exists() and runner._own_rows[0].exists()
+        # Each rank keeps its newest rows file only; the shards stay, in rank_shards/, and --resume takes the latest
+        # model file.
+        assert _rows(path, rank) == [4]
         assert len(glob.glob(f"{path}/rank_shards/*.shard.pt")) == 4
         assert _resolved(path) == "model_4.pt"
 
@@ -513,8 +519,8 @@ def _resume_worker(rank, path):
             finally:
                 assert counter.take() == {"all_gather": 1}, "a resume is one status all_gather"
 
-        # The latest-but-one checkpoint: the sampler, counters and generators exactly; its rows files were removed
-        # when the later model file was published, so every rank resumes with an EMPTY pool (plan C's rule).
+        # The latest-but-one checkpoint: the sampler, counters and generators exactly; its rows files are gone, so every
+        # rank resumes with an EMPTY pool.
         older = _runner(rank, 2, path)
         load(older, model)
         assert _same(older._reset_sampler.state_dict(), saved["sampler"])
@@ -543,48 +549,31 @@ def _resume_worker(rank, path):
                 candidate.learn(1)
 
         failed_on = r"Checkpoint load failed on rank\(s\) \[1\]"
-        refused(model, "not this run's", lambda: _runner(rank, 2, path, layout={**LAYOUT, "max_local_targets": 5}))
-        refused(model, "not this run's", lambda: _runner(rank, 2, path, layout={**LAYOUT, "max_local_grasps": 4}))
-        refused(model, "another rank, world size, object sharding", lambda: _runner(rank, 2, path,
-                                                                                    shards=((0, 1), (2,))))
-        # A shard whose bytes are not the model's (rank 1's replaced): rank 1 names it, rank 0 the failing rank.
-        shard = glob.glob(f"{path}/rank_shards/it4_*.rank1of2.shard.pt")[0]
+        refused(model, "rank_local", lambda: _runner(rank, 2, path, layout={**LAYOUT, "max_local_targets": 5}))
+        refused(model, "rank_local", lambda: _runner(rank, 2, path, layout={**LAYOUT, "max_local_grasps": 4}))
+        # Rank 1's shard is missing: rank 1 names it, rank 0 the failing rank.
+        shard = f"{path}/rank_shards/it4.rank1of2.shard.pt"
         if rank == 1:
-            shutil.copy(shard, f"{shard}.copy")
-            store.write(dict(torch.load(shard, weights_only=True), seed=-1), shard)
+            os.rename(shard, f"{shard}.away")
         dist.barrier()
-        refused(f"{path}/model_4.pt", "is not the checkpoint's" if rank == 1 else failed_on)
+        refused(f"{path}/model_4.pt", "No such file" if rank == 1 else failed_on)
         dist.barrier()
         if rank == 1:
-            os.replace(f"{shard}.copy", shard)
-        # The latest checkpoint's rows file gone on rank 1 (no later model superseded it): refused together.
-        latest_rows = runner._own_rows[0]
+            os.rename(f"{shard}.away", shard)
+        # Rank 1's rows file is missing: its pool starts empty, rank 0's rows return.
+        rows = f"{path}/rank_shards/rows_it4.rank1.bin"
+        if rank == 1:
+            os.rename(rows, f"{rows}.away")
+        dist.barrier()
+        partly = _runner(rank, 2, path)
+        load(partly, f"{path}/model_4.pt")
+        assert (len(partly._continuation_pool.pool.uid) == 0) == (rank == 1)
         dist.barrier()
         if rank == 1:
-            os.rename(latest_rows, f"{latest_rows}.away")
-        dist.barrier()
-        refused(f"{path}/model_4.pt", "is missing" if rank == 1 else failed_on)
-        dist.barrier()
-        if rank == 1:
-            os.rename(f"{latest_rows}.away", latest_rows)
-        # The older checkpoint with rank 1's rows file back: rank 1 would restore its rows, rank 0 fall back to an
-        # empty pool - decided after the one status all_gather, so both ranks refuse the mixed resume together.
-        if rank == 1:
-            shutil.copy(f"{rows_2}.copy", rows_2)
-        dist.barrier()
-        refused(model, "refusing a mixed resume")
-        dist.barrier()
-        if rank == 1:
-            os.remove(rows_2)
-        # A model file whose iteration is not its shards' (an edited copy).
-        if rank == 0:
-            content = torch.load(f"{path}/model_4.pt", weights_only=True)
-            store.write(dict(content, iter=3), f"{path}/edited_iteration.pt")
-        dist.barrier()
-        refused(f"{path}/edited_iteration.pt", "its model of iteration 3")
+            os.rename(f"{rows}.away", rows)
 
-        # A failed save point keeps the latest published checkpoint whole: rank 1's shard write fails, then rank 0's
-        # model file; both raise together, no model_6.pt, and model_4 still resumes exactly with its rows.
+        # A failed save point leaves the latest checkpoint whole: rank 1's shard write fails, then rank 0's model file;
+        # both raise together, no model_6.pt, and model_4 still resumes exactly with its rows.
         write = store.write
         runner.current_learning_iteration = 6
         if rank == 1:
@@ -595,14 +584,11 @@ def _resume_worker(rank, path):
         assert counter.take() == {"all_gather": 1}
         if rank == 0:
             store.write = _failing_write(write, lambda target: target.endswith("model_6.pt"))
-        with pytest.raises(RuntimeError, match="could not be published by rank 0"):
+        with pytest.raises(RuntimeError, match="could not be written by rank 0"):
             runner.save_point(6)
         store.write = write
         assert counter.take() == {"all_gather": 1, "broadcast": 1}
-        assert not os.path.exists(f"{path}/model_6.pt") and latest_rows.exists() and runner._own_rows[0] == latest_rows
-        # The failed save points' files were reclaimed on every rank (no model names them).
-        dist.barrier()
-        assert not glob.glob(f"{path}/rank_shards/*it6_*")
+        assert not os.path.exists(f"{path}/model_6.pt") and _rows(path, rank) == [4]
         dist.barrier()
         again = _runner(rank, 2, path)
         load(again, f"{path}/model_4.pt")
@@ -613,11 +599,11 @@ def _resume_worker(rank, path):
         dist.destroy_process_group()
 
 
-def test_save_resume_is_exact_an_older_checkpoint_empties_the_pool_and_mismatches_are_refused_together(tmp_path):
+def test_save_resume_is_exact_an_older_checkpoint_empties_the_pool_and_failures_are_raised_together(tmp_path):
     mp.spawn(_resume_worker, args=(str(tmp_path),), nprocs=2, join=True)
     # One process refuses the two-rank checkpoint (its world size).
     single = _runner(0, 1, tmp_path, layout=ONE)
-    with pytest.raises(ValueError, match="world size 1"):
+    with pytest.raises(ValueError, match="rank_local"):
         single.load(str(tmp_path / "model_4.pt"))
 
 
@@ -629,14 +615,13 @@ def test_one_process_saves_and_resumes_its_shard_and_rows_exactly(tmp_path):
         _update(runner, update)
     runner.current_learning_iteration = 1
     runner.save(str(tmp_path / "model_1.pt"))
-    first = runner._own_rows[0]
     _update(runner, 2)
     runner.current_learning_iteration = 2
     runner.save(str(tmp_path / "model_2.pt"))
     # OnPolicyRunner's final save of the same model file writes nothing again.
     runner.save(str(tmp_path / "model_2.pt"))
-    assert not first.exists() and runner._own_rows[0].exists()
-    assert len(glob.glob(f"{tmp_path}/rank_shards/it2_*.rank0of1.shard.pt")) == 1
+    runner._finish_rows()
+    assert _rows(tmp_path) == [2] and os.path.exists(tmp_path / "rank_shards/it2.rank0of1.shard.pt")
     saved = _state(runner)
     resumed = _runner(0, 1, tmp_path, layout=ONE)
     resumed.load(str(tmp_path / "model_2.pt"))
@@ -659,6 +644,7 @@ def test_without_the_scale_no_scale_state_is_saved_and_the_two_kinds_refuse_each
         _update(runner, update)
     runner.current_learning_iteration = 1
     runner.save(str(plain / "model_1.pt"))
+    runner._finish_rows()
     header = torch.load(plain / "model_1.pt", weights_only=False)["infos"][INFOS_KEY]
     assert "advantage_scale" not in header["state"]
     assert header["contract"]["training"]["advantage_scale"] == NO_ADVANTAGE_SCALE_CONTRACT
@@ -679,122 +665,75 @@ def test_without_the_scale_no_scale_state_is_saved_and_the_two_kinds_refuse_each
         _runner(0, 1, scaled, layout=ONE, scale=False).load(str(scaled / "model_0.pt"))
 
 
-def _shard_of(model_path):
-    from manipulation.tasks.kestrel.core.checkpoint.schema import INFOS_KEY
+def test_only_multiples_of_the_keep_interval_stay_and_other_runs_are_left_alone(tmp_path):
+    """agent.keep_interval 4: the checkpoint of update 4 removes those of 0 .. 3 and the one of 8 those of 5 .. 7; a
+    resumed start removes those of the same run name's earlier folder, a run that continues another run's checkpoint
+    leaves that run's files."""
+    def updates(folder):
+        models = sorted(int(path.stem.removeprefix("model_")) for path in folder.glob("model_*.pt"))
+        shards = sorted(int(path.name[2:].split(".")[0]) for path in folder.glob("rank_shards/it*.shard.pt"))
+        assert models == shards
+        return models
 
-    model = torch.load(model_path, weights_only=True)
-    entry = model["infos"][INFOS_KEY]["state"]["target_sampler"]["shards"][0]
-    return model, entry, torch.load(os.path.join(os.path.dirname(model_path), entry["file"]), weights_only=True)
+    def start(folder, source=None):
+        folder.mkdir(parents=True)
+        runner = _runner(0, 1, folder, layout=ONE)
+        runner.cfg["keep_interval"] = 4
+        if source is not None:
+            runner.load(str(source))
+        return runner
+
+    def save(runner, folder, iterations):
+        for iteration in iterations:
+            _update(runner, iteration)
+            runner.current_learning_iteration = iteration
+            runner.save(str(folder / f"model_{iteration}.pt"))
+        runner._finish_rows()
+
+    first, second, other = tmp_path / "run/first", tmp_path / "run/second", tmp_path / "other/first"
+    runner = start(first)
+    save(runner, first, range(4))
+    assert updates(first) == [0, 1, 2, 3]
+    save(runner, first, range(4, 7))
+    assert updates(first) == [4, 5, 6] and _rows(first) == [6]
+    save(start(other, first / "model_6.pt"), other, (7, 8))
+    assert updates(first) == [4, 5, 6] and _rows(first) == [6] and updates(other) == [8]
+    save(start(second, first / "model_6.pt"), second, (7, 8, 9))
+    assert updates(first) == [4] and _rows(first) == [] and updates(second) == [8, 9] and _rows(second) == [9]
 
 
-def test_one_process_keeps_other_directories_rows_and_refuses_inconsistent_or_unsuperseded_resumes(tmp_path,
-                                                                                                  monkeypatch):
-    """Codex r14 on one process: a save into another directory keeps the first directory's rows (its latest checkpoint
-    still resumes them); a failing removal of a superseded rows file is only reported; a shard whose rows count
-    disagrees with its pool section (the shard and the model's entry re-hashed) is refused; an entry named model_<N>.pt
-    that is no file does not authorize the empty fallback; a resumed stream keeps its origin seed in later shards."""
+def test_a_resumed_stream_keeps_its_origin_seed(tmp_path):
+    """A run configured with another seed resumes the stream and records the stream's seed."""
+    runner = _runner(0, 1, tmp_path, layout=ONE)
+    runner.current_learning_iteration = 5
+    runner.save(str(tmp_path / "model_5.pt"))
+    runner._finish_rows()
+    resumed = _runner(0, 1, tmp_path, layout=ONE)
+    resumed._task_env.cfg.seed = 999
+    resumed.load(str(tmp_path / "model_5.pt"))
+    resumed.current_learning_iteration = 6
+    resumed.save(str(tmp_path / "model_6.pt"))
+    resumed._finish_rows()
+    assert torch.load(tmp_path / "rank_shards/it6.rank0of1.shard.pt", weights_only=True)["seed"] == 42
+
+
+def test_a_failed_write_of_the_rows_is_raised_later_and_keeps_the_previous_file(tmp_path, monkeypatch):
     from manipulation.tasks.kestrel.core.checkpoint import store
 
-    first, second = tmp_path / "A", tmp_path / "B"
-    first.mkdir()
-    second.mkdir()
-    runner = _runner(0, 1, first, layout=ONE)
-    for update in range(3):
-        _update(runner, update)
+    runner = _runner(0, 1, tmp_path, layout=ONE)
+    runner.current_learning_iteration = 1
+    runner.save(str(tmp_path / "model_1.pt"))
+    runner._finish_rows()
 
-    def save(directory, iteration, name=None):
-        runner.current_learning_iteration = iteration
-        runner.save(str(directory / (name or f"model_{iteration}.pt")))
-        return runner._own_rows[0]
+    def fails(rows, path):
+        raise OSError("the disk is full")
 
-    rows_a = save(first, 2)
-    assert runner._continuation_pool.state_dict()["rows"]["count"] > 0
-    save(second, 3)
-    assert rows_a.exists()
-    _runner(0, 1, first, layout=ONE).load(str(first / "model_2.pt"))
-    # A superseded rows file that cannot be removed: reported, the save stands, nothing pending.
-    monkeypatch.setattr(type(rows_a), "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(OSError("busy")))
-    save(second, 4)
-    monkeypatch.undo()
-    assert runner.take_pending_failure() is None and (second / "model_4.pt").exists()
-    rows_4 = runner._own_rows[0]
-    save(second, 5)
-    assert not rows_4.exists()
-    # Another file name of the same iteration keeps model_5's rows (Codex r15: best.pt after model_5.pt); one path saved
-    # again at a later iteration is written again (latest.pt).
-    save(second, 5, "best.pt")
-    _runner(0, 1, second, layout=ONE).load(str(second / "model_5.pt"))
-    save(first, 7, "latest.pt")
-    save(first, 8, "latest.pt")
-    assert torch.load(first / "latest.pt", weights_only=True)["iter"] == 8
-    # A model file made visible by a write that then failed (its directory's fsync): its shard and rows stay.
-    write = store.write
-
-    def visible_then_failing(payload, target):
-        digest = write(payload, target)
-        if str(target).endswith("model_9.pt"):
-            raise OSError("an injected fsync failure after the rename")
-        return digest
-
-    monkeypatch.setattr(store, "write", visible_then_failing)
-    with pytest.raises(OSError, match="after the rename"):
-        save(first, 9)
-    monkeypatch.undo()
-    _runner(0, 1, first, layout=ONE).load(str(first / "model_9.pt"))
-    # The model's entry and the shard re-hashed with another row count than the shard's pool section: refused.
-    model, entry, shard = _shard_of(first / "model_2.pt")
-    shard["rows"]["count"] = entry["rows"] = 0
-    entry["sha256"] = store.write(shard, first / entry["file"])
-    store.write(model, first / "edited.pt")
-    with pytest.raises(ValueError, match="references disagree"):
-        _runner(0, 1, first, layout=ONE).load(str(first / "edited.pt"))
-    # Only a later model FILE supersedes model_4 (whose rows model_5's save removed): a directory of that name does not.
-    os.rename(second / "model_5.pt", second / "model_5.away")
-    (second / "model_9.pt").mkdir()
-    with pytest.raises(FileNotFoundError, match="missing"):
-        _runner(0, 1, second, layout=ONE).load(str(second / "model_4.pt"))
-    os.rmdir(second / "model_9.pt")
-    os.rename(second / "model_5.away", second / "model_5.pt")
-    # The origin seed: a run configured with another seed resumes the stream and records the stream's seed.
-    resumed = _runner(0, 1, second, layout=ONE)
-    resumed._task_env.cfg.seed = 999
-    resumed.load(str(second / "model_5.pt"))
-    resumed.current_learning_iteration = 6
-    resumed.save(str(second / "model_6.pt"))
-    assert _shard_of(second / "model_6.pt")[2]["seed"] == 42
-
-
-def test_a_pool_refuses_rows_it_cannot_index_as_saved():
-    """ContinuationStates.validate_rows (the resume's rows check): rows in another order (the index needs each target's
-    rows together in slot order), a foreign target, a uid of another rank or twice, float ids and too many rows per
-    target are refused; the saved rows pass."""
-    from manipulation.tasks.kestrel.task.pool.core import make_uid
-
-    pool = bare((111, 211), PoolCodec(), capacity=3, rank=1, world_size=2).pool
-    rows = dict(pool.empty_state_dict())
-    count = 4
-    rows.update(states=torch.zeros(count, pool.state_width), errors=torch.zeros(count, ERRORS),
-                target=torch.tensor([111, 111, 211, 211]), uid=make_uid(torch.arange(1, 5), 1),
-                fingerprint=torch.zeros(count, 2, dtype=torch.long), recorded=torch.zeros(count, dtype=torch.long),
-                score=torch.zeros(count), donor_h=torch.zeros(count, dtype=torch.long),
-                milestone=torch.zeros(count, dtype=torch.bool))
-    pool.validate_rows(rows, 1)
-    reversed_rows = {name: (value.flip(0) if isinstance(value, torch.Tensor) else value) for name, value in rows.items()}
-    # A uid above the saved serial counter (a restored pool would issue it again).
-    runtime = bare((111, 211), PoolCodec(), capacity=3, rank=1, world_size=2)
-    runtime.pool.load_state_dict(rows)
-    saved = runtime.state_dict()
-    assert runtime.validate_rows_state(saved, runtime.rows_state())
-    with pytest.raises(ValueError, match="outside the saved serial"):
-        runtime.validate_rows_state(dict(saved, serial=2), runtime.rows_state())
-    for bad, match in ((reversed_rows, "grouped by target"), (dict(rows, target=torch.tensor([111, 111, 211, 999])),
-                                                                "does not own"),
-                       (dict(rows, uid=make_uid(torch.arange(1, 5), 0)), "of rank 1"),
-                       (dict(rows, uid=make_uid(torch.tensor([1, 1, 2, 3]), 1)), "not unique"),
-                       (dict(rows, target=rows["target"].double()), "int64"),
-                       (dict(rows, target=torch.tensor([211, 211, 211, 211])), "exceed 3")):
-        with pytest.raises(ValueError, match=match):
-            pool.validate_rows(bad, 1)
+    monkeypatch.setattr(store, "write_arrays", fails)
+    runner.current_learning_iteration = 2
+    runner.save(str(tmp_path / "model_2.pt"))
+    runner._finish_rows()
+    assert _rows(tmp_path) == [1]
+    assert "the disk is full" in str(runner.take_pending_failure())
 
 
 # -- fail together -------------------------------------------------------------------------------------------------------
@@ -891,14 +830,14 @@ def _failure_worker(rank, path):
             state.agree_end(RuntimeError("an injected late failure") if rank == 1 else None)
         assert counter.take() == {"all_reduce": 1}
         state.agree_end(None)
-        # Save points at different iterations: both raise after the one all_gather, each reclaiming its files.
+        # Save points at different iterations: both raise after the one all_gather, without a model file.
         counter.take()
         runner.current_learning_iteration = 4 + rank
         with pytest.raises(RuntimeError, match="different iterations"):
             runner.save_point(4 + rank)
         assert counter.take() == {"all_gather": 1}
         dist.barrier()
-        assert not glob.glob(f"{path}/rank_shards/*") and not glob.glob(f"{path}/model_*.pt")
+        assert not glob.glob(f"{path}/model_*.pt")
     finally:
         dist.destroy_process_group()
 

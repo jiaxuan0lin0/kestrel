@@ -649,7 +649,13 @@ from dataclasses import dataclass
 # and with it the unused weight hand_rope_node_excess_weight (0 in every run). The rewards, the gates and the network
 # inputs keep their values; NodeWay_cm/mean_episode_end is now the mean over the five fingertips. The stage contract
 # loses node_sets, node_way_table_sha256 and the rope field's node_excess entries. Fresh training only.
-CHECKPOINT_SCHEMA_VERSION = 222
+# 223 (user 12-27, the files of a checkpoint): no file is hashed, named by a token or compared with another one any more.
+# rank_shards/it<N>.rank<r>of<W>.shard.pt holds a rank's sampler and pool sections and its generator states (shard
+# version 4), rank_shards/rows_it<N>.rank<r>.bin its pool rows (compressed, written beside the training; the newest one is
+# kept, and a resume takes the newest at or before its update). The model file's target_sampler section holds the number
+# of ranks (and the state of a shared sampler). Checkpoints of a multiple of agent.keep_interval updates stay, the
+# others go when the next multiple is written. The training itself is unchanged.
+CHECKPOINT_SCHEMA_VERSION = 223
 INFOS_KEY = "kestrel"
 UPSTREAM_KEYS = ("actor_state_dict", "critic_state_dict", "optimizer_state_dict", "iter", "infos")
 CORE_STATE_SECTIONS = ("target_sampler",)

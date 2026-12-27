@@ -46,11 +46,11 @@ def started(iteration: int) -> dict:
     return {"event": "started", "git": git_revision(), "iteration": iteration, "source": None}
 
 
-def resumed(path, sha256, stage, iteration) -> dict:
+def resumed(path, stage, iteration) -> dict:
     return {"event": "resumed", "git": git_revision(), "iteration": iteration,
-            "source": {"path": str(path), "sha256": sha256, "stage": stage}}
+            "source": {"path": str(path), "stage": stage}}
 
 
-def amended(path, sha256, iteration, amendments: dict) -> dict:
+def amended(path, iteration, amendments: dict) -> dict:
     return {"event": "amended", "git": git_revision(), "iteration": iteration,
-            "source": {"path": str(path), "sha256": sha256}, "amendments": copy.deepcopy(amendments)}
+            "source": {"path": str(path)}, "amendments": copy.deepcopy(amendments)}

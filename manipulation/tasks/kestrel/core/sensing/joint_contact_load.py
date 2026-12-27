@@ -12,7 +12,7 @@ The distal load of joint j is the summed Object + Table normal force [N] on the 
 (core/mdp/split_observations.py, the ``split_teacher`` group); it is never an actor or critic input.
 """
 
-# The sensed bodies each joint moves, from the official chain (right_h22_wave_with_float_base.urdf): thumb C_MC ->
+# The sensed bodies each joint moves, from the official chain (right_h22_wave.urdf): thumb C_MC ->
 # CMC_FE -> CMC_VL -> CMC_AA -> MC -> MCP_FE -> MCP_VL -> MCP_AA -> PP -> IP -> DP -> pad; index/middle/ring C_MC -> MCP_FE ->
 # MCP_VL -> MCP_AA -> PP -> PIP -> MP -> DIP -> DP -> pad; pinky C_MC -> CMC -> MC -> MCP_FE -> MCP_VL -> MCP_AA -> PP -> ...
 # "<finger>_object_contact" is the fingertip pad.

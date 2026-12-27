@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Make the detour field of a grasp set on one or more machines:
-#   hull balls -> labelled paths and geometry samples (all GPUs, object by object) -> field training -> exported field.
-# Finished parts are skipped on a rerun. Several machines that share --work may label at the same time.
+# Make the detour field of a grasp set:
+#   hull balls -> labelled paths and geometry samples -> field training (one GPU) -> exported field.
+# The labelling uses every GPU this shell sees, or every GPU of every node of a Slurm job (scripts/kestrel/workers.py).
+# Finished parts are skipped on a rerun.
 set -euo pipefail
 
 usage() {
@@ -9,11 +10,10 @@ usage() {
 Usage: train/detour/run.sh --pack DIR --assets DIR --rest-targets DIR --shape-table FILE [options]
 
   --pack DIR          Rope pack of the grasp set (scripts/kestrel/targets/basic/build_rope_pack.py).
-  --assets DIR        Object library: manifest.json, geometry/, sdf/.
+  --assets DIR        Object library: manifest.json, geometry/.
   --rest-targets DIR  Rest-mode target set of the same grasps.
   --shape-table FILE  shape_orientations.pt of the shape encoder.
   --work DIR          Where the results go (default: $KESTREL_DATA/detour, or <repository>/data/detour).
-  --gpus N            GPUs to use (default: all visible ones).
   --objects "N ..."   Only these objects of the pack (default: all).
   --labels-only       Stop after the labels.
   --dry-run           Print the state of the parts and stop.
@@ -26,15 +26,15 @@ die() { echo "run.sh: $*" >&2; exit 2; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PYTHON="${KESTREL_PYTHON:-$ROOT/.venv/bin/python}"
-PACK="" ASSETS="" REST="" SHAPES="" WORK="${KESTREL_DATA:-$ROOT/data}/detour" GPUS="" OBJECTS=() LABELS_ONLY=0 DRY=0
+PACK="" ASSETS="" REST="" SHAPES="" WORK="${KESTREL_DATA:-$ROOT/data}/detour" OBJECTS=() LABELS_ONLY=0 DRY=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --pack|--assets|--rest-targets|--shape-table|--work|--gpus|--objects)
+        --pack|--assets|--rest-targets|--shape-table|--work|--objects)
             [[ $# -ge 2 ]] || die "$1 needs a value"
             case "$1" in
                 --pack) PACK="$2" ;; --assets) ASSETS="$2" ;; --rest-targets) REST="$2" ;; --shape-table) SHAPES="$2" ;;
-                --work) WORK="$2" ;; --gpus) GPUS="$2" ;; --objects) read -r -a OBJECTS <<<"$2" ;;
+                --work) WORK="$2" ;; --objects) read -r -a OBJECTS <<<"$2" ;;
             esac
             shift 2 ;;
         --labels-only) LABELS_ONLY=1; shift ;;
@@ -57,16 +57,6 @@ echo "run.sh: $(hostname) | results in $WORK | labelled objects: ${#labels[@]} |
      "field: $([[ -f "$WORK/field/hand_rope_field/checks.json" ]] && echo done || echo "to do")"
 (( DRY )) && exit 0
 
-if [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]]; then
-    IFS=, read -r -a DEVICES <<<"$CUDA_VISIBLE_DEVICES"
-else
-    mapfile -t DEVICES < <(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null || true)
-fi
-GPUS="${GPUS:-${#DEVICES[@]}}"
-[[ "$GPUS" =~ ^[1-9][0-9]*$ ]] || die "no GPU visible on $(hostname)"
-(( GPUS <= ${#DEVICES[@]} )) || die "--gpus $GPUS, but $(hostname) shows ${#DEVICES[@]}"
-DEVICES=("${DEVICES[@]:0:GPUS}")
-
 export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 mkdir -p "$WORK"
 cd "$ROOT"
@@ -77,25 +67,13 @@ if [[ ! -f "$WORK/hull_balls.npz" ]]; then
     "$PYTHON" "$code/hull_balls.py" --output "$WORK/hull_balls.npz"
 fi
 
-# The processes share this machine's CPUs evenly: each one replays the paths of its GPU on them.
-cpus="$(nproc)"
-threads=$(( cpus / GPUS > 0 ? cpus / GPUS : 1 ))
-pids=()
-for i in "${!DEVICES[@]}"; do
-    CUDA_VISIBLE_DEVICES=${DEVICES[$i]} "$PYTHON" "$code/label_routes.py" --pack "$PACK" --assets "$ASSETS" \
-        --rest-targets "$REST" --hull-balls "$WORK/hull_balls.npz" --output "$WORK" --threads "$threads" \
-        ${OBJECTS[@]:+--objects "${OBJECTS[@]}"} > "$WORK/labels_$(hostname)_$i.log" 2>&1 &
-    pids+=($!)
-done
-failed=0
-for i in "${!pids[@]}"; do
-    wait "${pids[$i]}" || { log "labelling process $i failed, see $WORK/labels_$(hostname)_$i.log"; failed=1; }
-done
-(( failed )) && exit 1
-log "this machine has no object left to label"
+"$PYTHON" scripts/kestrel/workers.py --per-gpu 1 --log "$WORK/labels" -- "$PYTHON" "$code/label_routes.py" \
+    --pack "$PACK" --assets "$ASSETS" --rest-targets "$REST" --hull-balls "$WORK/hull_balls.npz" --output "$WORK" \
+    --threads "{cpus}" ${OBJECTS[@]:+--objects "${OBJECTS[@]}"} || { log "labelling failed, see $WORK/labels.*.log"; exit 1; }
+log "no object left to label"
 (( LABELS_ONLY )) && exit 0
 
-CUDA_VISIBLE_DEVICES=${DEVICES[0]} "$PYTHON" "$code/train_field.py" --labels "$WORK" --pack "$PACK" --assets "$ASSETS" \
+"$PYTHON" "$code/train_field.py" --labels "$WORK" --pack "$PACK" --assets "$ASSETS" \
     --rest-targets "$REST" --shape-table "$SHAPES" --output "$WORK/field" \
     ${OBJECTS[@]:+--objects "${OBJECTS[@]}"} >> "$WORK/field.log" 2>&1 \
     || { log "field training failed, see $WORK/field.log"; exit 1; }

@@ -3,7 +3,7 @@
     python scripts/kestrel/convert_fr3_adapter.py --physx <design>_physx.npz [--mass <design>_mass.json] \
         [--output assets/robots/fr3_h22/<adapter>.npz]
 
-The output holds what the composed USD (build_fr3_h22_asset.py), the reset IK's clearance and self collision
+The output holds what the arm's USD (its bracket body), the reset IK's clearance and self collision
 (fr3_kinematics) and the reference hand's rigid tool (reference_depth, derive_arm_starts) read: ``pieces`` (the convex
 collider pieces' names), per piece ``<name>_vertices_link8_m`` (V, 3) float64 and ``<name>_triangles`` (F, 3) int32
 (the outward hull triangles), and the merged body's ``mass_kg``, ``com_link8_m`` (3,) and
@@ -133,7 +133,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--physx", type=Path, required=True)
     parser.add_argument("--mass", type=Path, default=None)
-    parser.add_argument("--output", type=Path, default=ROOT / "assets" / "robots" / "fr3_h22" / "fr3_w01_pla_p4_s2_notie_adapter.npz")
+    parser.add_argument("--output", type=Path, default=ROOT / "assets" / "robots" / "fr3_h22" / "fr3_w01_pla_p4_v3_axialnut_adapter.npz")
     args = parser.parse_args()
     convert(args.physx, args.mass, args.output)
 

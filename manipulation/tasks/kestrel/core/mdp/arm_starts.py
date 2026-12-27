@@ -50,6 +50,8 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Sequence
 
@@ -115,7 +117,7 @@ COMPOSITE_TOUCH_M = 1.0e-3
 # that cannot is dropped (near and hover cells alike). A target whose rigid tool (the adapter pieces with the collar,
 # and link7 - fixed relative to the palm, so to the object) penetrates the object's colliders gets no near start.
 ARM_START_EDGE_MARGIN_M = 0.02
-# The table top in the environment frame (the arm cell's box table, scene_cfg.ArmTabletopSceneCfg).
+# The table top in the environment frame (the arm cell's box table, scene_cfg.TabletopSceneCfg).
 ARM_CELL_TABLE_TOP_M = 0.0
 # The kinds of an orientation (the object rests by itself / the hand holds it tilted) and of a drawn start: a near
 # start of either kind, or the hover start.
@@ -769,10 +771,6 @@ def write_arm_start_table(path: str | Path, entries: dict[int, dict], metadata: 
     metadata (``metadata``, which carries the feed-forward ladder and the physics cells, feedforward_metadata, plus the
     generation parameters, the layout and the cell counts). Refused unless every target's columns have the first
     target's dtypes."""
-    from ..targets.stored_arrays import write_stored_npz
-
-    if not {"feedforward_ladder", "start_bins"} <= set(metadata):
-        raise ValueError("The arm start table's metadata needs its feed-forward ladder and physics cells.")
     ordered = [(int(t), {name: np.asarray(entry[name]) for name in TABLE_ARRAYS}) for t, entry in sorted(entries.items())]
     if not ordered:
         raise ValueError("The arm start table needs a target.")
@@ -785,17 +783,51 @@ def write_arm_start_table(path: str | Path, entries: dict[int, dict], metadata: 
               "feedforward_direction_nm": np.stack([entry["feedforward_direction_nm"] for _, entry in ordered])}
     for name in ORIENTATION_ARRAYS:
         arrays[name] = np.concatenate([entry[name] for _, entry in ordered])
-    payload = {**metadata, **generation_parameters(), "layout": ARM_START_TABLE_LAYOUT,
-               "target_ids": [t for t, _ in ordered],
-               "near_cell_counts": {str(t): int(np.unpackbits(e["near_mask"]).sum()) for t, e in ordered},
-               "hover_cell_counts": {str(t): int(np.unpackbits(e["hover_mask"]).sum()) for t, e in ordered}}
-    arrays["metadata"] = np.array(json.dumps(payload))
-    write_stored_npz(path, arrays)
+    write_table_columns(path, arrays, metadata)
 
 
-def _table_members(path) -> tuple[dict, dict]:
-    """(metadata, members) of an assembled table: its members mapped (stored_arrays.map_stored_npz), refused unless they
-    are the layout's (ARM_START_TABLE_LAYOUT) and its index columns hold: ascending target ids, orientation_first from 0
+def write_table_columns(path: str | Path, arrays: dict, metadata: dict) -> None:
+    """write_arm_start_table for a table's columns as table_columns gives them."""
+    from ..targets.stored_arrays import write_stored_npz
+
+    if not {"feedforward_ladder", "start_bins"} <= set(metadata):
+        raise ValueError("The arm start table's metadata needs its feed-forward ladder and physics cells.")
+    ids, first = arrays["target_ids"].tolist(), arrays["orientation_first"]
+    payload = {**metadata, **generation_parameters(), "layout": ARM_START_TABLE_LAYOUT, "target_ids": ids}
+    for kind in ("near", "hover"):
+        counts = target_sums(set_cells_per_row(arrays[f"{kind}_mask"]), first)
+        payload[f"{kind}_cell_counts"] = dict(zip(map(str, ids), counts.tolist()))
+    write_stored_npz(path, {**arrays, "metadata": np.array(json.dumps(payload))})
+
+
+# The packed cell masks of a whole table take gigabytes and eight times as much unpacked: whole-table passes keep them
+# packed and work through the rows in steps on all CPUs (numpy's loops run without Python's lock).
+_ROWS_PER_STEP = 1 << 14
+
+
+def over_rows(function, rows: int) -> list:
+    """``function(slice)`` for consecutive slices of ``rows`` rows, in order."""
+    steps = [slice(start, min(start + _ROWS_PER_STEP, rows)) for start in range(0, rows, _ROWS_PER_STEP)]
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        return list(pool.map(function, steps))
+
+
+def set_cells_per_row(masks: np.ndarray) -> np.ndarray:
+    """(R,) int64: the set cells of every orientation row of packed masks (R, ..., bytes)."""
+    def count(rows: slice) -> np.ndarray:
+        return np.bitwise_count(masks[rows]).reshape(rows.stop - rows.start, -1).sum(1, dtype=np.int64)
+
+    return np.concatenate([np.zeros(0, np.int64), *over_rows(count, len(masks))])
+
+
+def target_sums(per_row: np.ndarray, first: np.ndarray) -> np.ndarray:
+    """(T,): the sum of ``per_row`` over each target's rows (``first``: the table's orientation_first)."""
+    return np.diff(np.concatenate(([0], np.cumsum(per_row)))[first])
+
+
+def table_columns(path) -> tuple[dict, dict]:
+    """(metadata, columns) of an assembled table, every target's rows one after another: its members mapped
+    (stored_arrays.map_stored_npz), refused unless they are the layout's (ARM_START_TABLE_LAYOUT) and its index columns hold: ascending target ids, orientation_first from 0
     non-decreasing to the column length R, every per-orientation column R rows, one direction per target."""
     from ..targets.stored_arrays import map_stored_npz
 
@@ -830,13 +862,13 @@ def _target_rows(path, members, target_ids: Sequence[int]) -> tuple[np.ndarray, 
 
 
 def read_metadata(path: str | Path) -> dict:
-    return _table_members(path)[0]
+    return table_columns(path)[0]
 
 
 def read_entries(path: str | Path, target_ids: Sequence[int] | None = None) -> tuple[dict, dict[int, dict]]:
     """(metadata, per target id its TABLE_ARRAYS) of ``target_ids`` (default every target of the table), each array a
     copy - the tools' per-target view of the assembled table."""
-    metadata, members = _table_members(path)
+    metadata, members = table_columns(path)
     targets = metadata["target_ids"] if target_ids is None else [int(t) for t in target_ids]
     index, count, rows = _target_rows(path, members, targets)
     columns = {name: np.asarray(members[name][rows]) for name in ORIENTATION_ARRAYS}
@@ -917,7 +949,7 @@ def read_table_columns(path, target_ids: Sequence[int], rest_quaternion_xyzw,
 
     from .start_bins import NO_RUNG, START_BINS
 
-    metadata, members = _table_members(path)
+    metadata, members = table_columns(path)
     current = generation_parameters()
     for name in ("schema", "version", "orientations", "rest_mode_tolerance_deg"):
         if metadata.get(name) != current[name]:

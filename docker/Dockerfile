@@ -28,10 +28,15 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python \
 
 WORKDIR /opt/kestrel
 
-# The packages first: this layer is reused until pyproject.toml, uv.lock or Isaac Lab changes.
+# The packages first: this layer is reused until pyproject.toml, uv.lock, native/ or Isaac Lab changes.
 COPY pyproject.toml uv.lock ./
+COPY native native
 COPY third_party/IsaacLab third_party/IsaacLab
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra cu130 --no-install-project
+# Rust compiles native/ and does not stay in the image; the version is the one of native/rust-toolchain.toml.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,from=rust:1.100.1-slim,source=/usr/local,target=/rust,rw \
+    PATH=/rust/cargo/bin:$PATH RUSTUP_HOME=/rust/rustup CARGO_HOME=/rust/cargo \
+    uv sync --frozen --extra cu130 --no-install-project
 
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra cu130 \

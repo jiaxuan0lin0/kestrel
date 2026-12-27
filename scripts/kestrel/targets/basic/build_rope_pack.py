@@ -11,7 +11,6 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 from manipulation.object_names import object_key
-from manipulation.tasks.kestrel.core.targets.defaults import BASIC_ROOT
 
 
 def cloud(path, scale, rng):
@@ -28,8 +27,7 @@ def cloud(path, scale, rng):
     return {"p": p.astype(np.float32), "n": n.astype(np.float32), "v": v.astype(np.float32), "f": f.astype(np.int32)}
 
 
-def build(dataset, out, sdf):
-    assets = sdf.parent
+def build(dataset, out, assets, grids):
     manifest = json.loads((assets / "manifest.json").read_text())
     pairs = {(p["object_name"], float(np.float32(p["scale"]))) for p in manifest["pairs"]}
     keys = sorted(pairs, key=lambda x: object_key(*x))
@@ -57,7 +55,7 @@ def build(dataset, out, sdf):
     for slot, (name, scale) in enumerate(keys):
         if (name, scale) not in used:
             continue
-        grid = sdf / f"{object_key(name, scale)}.npz"
+        grid = grids / f"{object_key(name, scale)}.npz"
         (out / f"out/sdf/obj{slot}_15.npz").symlink_to(grid.resolve(strict=True))
         np.savez(out / f"cloud_{slot}.npz", **cloud(assets / "geometry" / f"{name}.npz", scale, rng))
     print(f"Packed {len(entries)} grasps on {len(used)} objects")
@@ -65,7 +63,8 @@ def build(dataset, out, sdf):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dataset", type=Path, nargs="?", default=BASIC_ROOT / "dataset")
+    parser.add_argument("dataset", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("sdf", type=Path, nargs="?", default=BASIC_ROOT / "assets/sdf")
+    parser.add_argument("--assets", type=Path, required=True, help="the object library: manifest.json, geometry/")
+    parser.add_argument("--grids", type=Path, required=True, help="the distance grids (build_sdf.py's sdf/)")
     build(**vars(parser.parse_args()))

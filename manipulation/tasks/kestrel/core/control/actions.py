@@ -67,8 +67,8 @@ H22_GRASP_JOINT_VELOCITY_LIMITS_RAD_S: tuple[float, ...] = (
 
 
 def validate_base_control_step(controller_cfg: ArmDeltaPoseControllerCfg, step_dt: float) -> None:
-    """The configured control step is the one the base controller scales its speed limits with and the checkpoint
-    contract records (shared_contract.base_actuation_contract): it must be the environment's."""
+    """The configured control step is the one the base controller scales its speed limits with: it must be the
+    environment's."""
     if not math.isclose(float(controller_cfg.control_dt), float(step_dt), rel_tol=1.0e-9, abs_tol=0.0):
         raise ValueError(f"The base controller's control_dt {controller_cfg.control_dt} s differs from the "
                          f"environment's control step {step_dt} s.")

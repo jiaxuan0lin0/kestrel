@@ -3,7 +3,7 @@
 * The hand is P1's Newton asset of the H22 hi-fi hand (``assets/robots/h22_hifi_newton``), its 22 joints driven by the
   asset's Newton PD actuators (the MIT law with the firmware clamp on the total torque, evaluated every physics step,
   feed-forward through ``control.joint_act``). The floating variant hangs the palm on a D6 joint to the world with the
-  official virtual base's drives (``manipulation.robots.h22_floating_cfg``), as the PhysX floating hand.
+  official virtual base's drives (:class:`FLOATING_BASE`).
 * Objects are the basic mass USDs: one rigid body, the authored mass / COM / inertia, the convex pieces as convex
   hulls. Static (kinematic) or dynamic.
 * One physics step = the actuators, Newton collision, the MuJoCo step; graph-captured unless ``eager``.
@@ -48,9 +48,7 @@ TABLE_LABEL = "/World/Table"
 
 
 class FLOATING_BASE:  # noqa: N801
-    """The official virtual base's drives as f60ffb86 ``manipulation/robots/h22_floating_cfg.py`` defines them.
-    That module does not import on Isaac Lab 3.1 until P2 ports its actuator cfgs; then import it instead."""
-
+    """The drives of the official floating-base hand."""
     FLOATING_TRANSLATION_STIFFNESS = 3000.0
     FLOATING_TRANSLATION_DAMPING = 100.0
     FLOATING_TRANSLATION_EFFORT_LIMIT = 200.0

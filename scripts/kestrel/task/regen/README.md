@@ -8,26 +8,26 @@ train/prepare.sh --name my_set --only 9
 ```
 
 It writes `arm_start_columns.npz` and `arm_grasp_height_columns.npz` to `tables/<digest>/`. The work and the logs are in
-`prepare/my_set/arm_starts/`; `status.log` has one line per stage. A rerun continues after the last finished stage. The step
-needs `jq`.
+`prepare/my_set/arm_starts/`; `status.log` has one line per stage. A rerun continues after the last finished stage,
+and inside the long ones.
 
 | Stage | What it does | Runs on |
 | --- | --- | --- |
-| gen, assemble | Inverse kinematics for a grid of object positions and rotations, collision checks | GPUs and CPU |
-| posture | Drops arm postures that the joint limits make useless | GPUs |
+| gen, assemble | Inverse kinematics for a grid of object positions and rotations, collision checks | All GPUs of all nodes, then the CPU |
+| posture | Drops arm postures that the joint limits make useless | All GPUs of all nodes |
 | pairs, heights | Lists the starts to test; heights of the grasps | CPU |
-| physics | Holds every near start in simulation, with rising feed-forward, and drops those that slip or press too hard | GPUs |
-| siblings | Looks for replacements where all near starts of a group were dropped | GPUs |
+| physics | Holds every near start in simulation, with rising feed-forward, and drops those that slip or press too hard | All GPUs of all nodes, 95 % of the time |
+| siblings | Looks for replacements where all near starts of a target were dropped | All GPUs of all nodes |
 | fold, report | Writes the final tables and a summary | CPU |
 
 ## Run it by hand
 
 ```bash
-RUN=<work folder> SET=<target set> PY=.venv/bin/python bash scripts/kestrel/task/regen/regen.sh local 0,1,2,3 12
+RUN=<work folder> SET=<target set> scripts/kestrel/task/regen/regen.sh
 ```
 
-The arguments are the place, the GPUs and the CPU cores per GPU. `local` starts plain processes on this machine. A Slurm job
-number instead of `local` starts the same stages with the same arguments as steps of that job.
+It uses the GPUs that the shell sees (`CUDA_VISIBLE_DEVICES`), or all nodes of the Slurm job in which it runs. The other settings
+are at the top of the script.
 
 ## Update an existing table
 

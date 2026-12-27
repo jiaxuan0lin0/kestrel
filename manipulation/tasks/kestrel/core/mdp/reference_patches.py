@@ -51,12 +51,14 @@ table by its header digest; the per-row report (distances, regions, mesh agreeme
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
+import kestrel_native
 import numpy as np
 
 from ..sensing.palmar_contacts import ANNOTATION_PATH
@@ -84,30 +86,8 @@ REFERENCE_GRASP = ("target_set_palm_pose_in_the_object_frame_and_hand_q_rad(the_
 def closest_points(point, triangles):
     """Distances (m,) and closest points (m, 3) of one point to each triangle (m, 3, 3): the plane projection where it
     falls inside the triangle, else the nearest edge point (faces, edges and vertices)."""
-    p = np.asarray(point, dtype=np.float64)
-    tri = np.asarray(triangles, dtype=np.float64)
-    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
-    ab, ac = b - a, c - a
-    normal = np.cross(ab, ac)
-    plane = p - (((p - a) * normal).sum(-1) / (normal * normal).sum(-1))[:, None] * normal
-    v = plane - a
-    aa, bb, cc = (ab * ab).sum(-1), (ab * ac).sum(-1), (ac * ac).sum(-1)
-    ad, cd = (v * ab).sum(-1), (v * ac).sum(-1)
-    den = aa * cc - bb * bb
-    u, w = (cc * ad - bb * cd) / den, (aa * cd - bb * ad) / den
-    inside = (u >= 0) & (w >= 0) & (u + w <= 1)
-    candidates = [plane]
-    squared = [np.where(inside, ((p - plane) ** 2).sum(-1), np.inf)]
-    for start, end in ((a, b), (b, c), (c, a)):
-        edge = end - start
-        t = np.clip(((p - start) * edge).sum(-1) / (edge * edge).sum(-1), 0.0, 1.0)
-        q = start + t[:, None] * edge
-        candidates.append(q)
-        squared.append(((p - q) ** 2).sum(-1))
-    squared = np.stack(squared, -1)
-    best = squared.argmin(-1)
-    closest = np.stack(candidates, 1)[np.arange(len(tri)), best]
-    return np.sqrt(squared.min(-1)), closest
+    return kestrel_native.closest_points(np.asarray(point, dtype=np.float64).tolist(),
+                                          np.ascontiguousarray(triangles, dtype=np.float64))
 
 
 def facing_angle(distances, normals, reversed_normal, tie=PATCH_TIE_TOLERANCE_M):
@@ -185,9 +165,9 @@ def quaternion_matrix(q_xyzw):
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
-def link_transforms(urdf_path, root_link, palm_position, palm_quaternion_xyzw, joint_positions):
-    """4x4 transforms of every URDF link in the frame the palm pose is given in (the object frame), the root link at the
-    palm pose, revolute joints at ``joint_positions`` (name -> rad; every revolute joint must be given)."""
+@functools.lru_cache(maxsize=4)
+def _urdf_joints(urdf_path):
+    """Every joint of a URDF: (name, type, parent link, child link, its origin 4x4, its unit axis)."""
     joints = []
     for joint in ElementTree.parse(urdf_path).getroot().findall("joint"):
         origin, axis = joint.find("origin"), joint.find("axis")
@@ -204,14 +184,21 @@ def link_transforms(urdf_path, root_link, palm_position, palm_quaternion_xyzw, j
             direction = direction / np.linalg.norm(direction)
         joints.append((joint.get("name"), kind, joint.find("parent").get("link"), joint.find("child").get("link"),
                        transform, direction))
+    return joints
+
+
+def link_transforms(urdf_path, root_link, palm_position, palm_quaternion_xyzw, joint_positions):
+    """4x4 transforms of every URDF link in the frame the palm pose is given in (the object frame), the root link at the
+    palm pose, revolute joints at ``joint_positions`` (name -> rad; every revolute joint must be given)."""
     root = np.eye(4)
     root[:3, :3], root[:3, 3] = quaternion_matrix(palm_quaternion_xyzw), palm_position
     frames = {root_link: root}
-    remaining = list(joints)
+    remaining = _urdf_joints(urdf_path)
     while remaining:
         ready = [entry for entry in remaining if entry[2] in frames]
         if not ready:
             break
+        remaining = [entry for entry in remaining if entry[2] not in frames]
         for name, kind, parent, child, origin, u in ready:
             motion = np.eye(4)
             if kind == "revolute":
@@ -219,7 +206,6 @@ def link_transforms(urdf_path, root_link, palm_position, palm_quaternion_xyzw, j
                 skew = np.array([[0, -u[2], u[1]], [u[2], 0, -u[0]], [-u[1], u[0], 0]])
                 motion[:3, :3] = np.eye(3) + math.sin(angle) * skew + (1 - math.cos(angle)) * (skew @ skew)
             frames[child] = frames[parent] @ origin @ motion
-            remaining.remove((name, kind, parent, child, origin, u))
     return frames
 
 
@@ -244,10 +230,17 @@ def build(table_payload, geometry, grasps, urdf_path, root_link, *, table_digest
     """The patch payload of a TargetSet reference table (``table_payload``, its header digest ``table_digest``).
     ``geometry``: accepted_geometry(); ``grasps``: target id -> (palm position (3,), palm quaternion xyzw (4,), {joint
     name: rad})."""
-    targets = []
+    targets, worked_out = [], {}
     for entry in sorted(table_payload["targets"], key=lambda row: int(row["target_id"])):
         target = int(entry["target_id"])
         position, quaternion, joints = grasps[target]
+        # The resting poses of a grasp are targets of their own with the same grasp and contacts.
+        same = (tuple(position), tuple(quaternion), tuple(joints.values()),
+                tuple((c["finger"], c["validated"], c["link"], *c["point_object"], *c["normal_object"])
+                      for c in entry["contacts"]))
+        if same in worked_out:
+            targets.append({**worked_out[same], "target_id": target})
+            continue
         frames = link_transforms(urdf_path, root_link, position, quaternion, joints)
         rows = []
         for j, contact in enumerate(entry["contacts"]):
@@ -316,7 +309,8 @@ def build(table_payload, geometry, grasps, urdf_path, root_link, *, table_digest
                             "body": candidates[chosen]["body"],
                             "patch": sorted(set().union(*(set(row["patch"]) for row in own if row["used"]))),
                             "rows_used": used, "rows_unused": [row["row"] for row in own if not row["used"]]})
-        targets.append({"target_id": target, "rows": rows, "fingers": fingers})
+        worked_out[same] = {"target_id": target, "rows": rows, "fingers": fingers}
+        targets.append(worked_out[same])
     return {"schema": PATCH_SCHEMA, "reference_table_digest": table_digest, "geometry_sha256": _sha256(ANNOTATION_PATH),
             "patch_radius_m": radius, "tie_tolerance_m": PATCH_TIE_TOLERANCE_M, "rim_distance_m": RIM_DISTANCE_M,
             "patch_rule": PATCH_RULE, "facing_rule": FACING_RULE,

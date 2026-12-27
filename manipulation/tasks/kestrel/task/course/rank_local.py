@@ -19,16 +19,13 @@ and nothing about a target is exchanged between ranks. The ranks meet only at fi
   parts of fixed shapes, padded to the largest local target count - layout max_local_targets, recorded in the
   training contract - with the sampler's per-grasp table padded to the largest local grasp count, max_local_grasps,
   and the episode groups' variable-length sparse cells), one host transfer for both parts;
-- the save point (KestrelRunner.save_point, at OnPolicyRunner's save iterations on every rank): every rank writes
-  its own shard and rows file of this save point (rank_shards/, outside the model_*.pt names Isaac Lab's --resume
-  resolves; generation-specific names), then one all_gather of int64[8] per rank = [failed, iteration, rows, the
-  save point's token, shard sha256 in 4 words] (a failure or another iteration on any rank: every rank reclaims its
-  files of the attempt and raises); rank 0 writes the model file (atomically), which records every shard's name and
-  digest, and one broadcast of its outcome follows (a failed publication: reclaimed and raised everywhere); only then
-  every rank removes its rows file of the previous save point in the same directory (a removal failure is reported,
-  never raised: no rank may raise alone after the agreement);
-- the resume (KestrelRunner.load): every rank reads the model file (hashed and read through one descriptor) and
-  its own shard (its digest the model's entry), then one all_gather of the fixed load status.
+- the save point (KestrelRunner.save_point, at OnPolicyRunner's save iterations on every rank): every rank writes its
+  own shard (rank_shards/), then one all_gather of int64[2] per rank = [failed, iteration]; rank 0 writes the model file
+  and one broadcast of its outcome follows: a failure anywhere raises on every rank. Then every rank copies its pool's
+  rows from the GPU and a thread writes them beside the training (rows_path); it removes the rank's older rows file when
+  the new one is complete, so the newest complete one is always there;
+- the resume (KestrelRunner.load): every rank reads the model file, its own shard and its newest rows file at or before
+  the checkpoint's update - without one its pool starts empty - then one all_gather of the fixed load status.
 
 One process takes the same shard and rows files with world size 1 (no collective).
 
@@ -52,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import torch
@@ -59,16 +57,14 @@ import torch.distributed as dist
 
 from manipulation.tasks.kestrel.core.rl.distributed_state import LOAD_STATUS_WORDS, exchange_load_status
 from manipulation.tasks.kestrel.core.rl.guarded_collectives import control, describe
-from manipulation.tasks.kestrel.task.pool.runtime import ROWS_FILE_STEM
 
-# 3 (11-26): the shard records the sampler's grasps (its state rows: the ladder sampler keyed by the parent grasp) and
-# the grasp padding; a version-2 shard is refused.
-SHARD_SCHEMA, SHARD_VERSION = "kestrel_rank_shard", 3
-# The save point's status per rank: [failed, iteration, rows, the save point's token, the shard's sha256 in 4 words].
-SHARD_STATUS_WORDS = 8
+# 4 (12-27): the sampler and pool sections and the generator states alone.
+SHARD_SCHEMA, SHARD_VERSION = "kestrel_rank_shard", 4
+# The save point's status per rank: [failed, iteration].
+SHARD_STATUS_WORDS = 2
 # The save point's publication outcome, rank 0's: [failed].
 PUBLISH_STATUS_WORDS = 1
-# The sub-directory of the model files that holds every save point's shards and rows files: Isaac Lab's --resume lists
+# The sub-directory of the model files that holds the shards and rows files: Isaac Lab's --resume lists
 # the model directory's own entries against model_.*.pt, so neither is ever taken for a model.
 SHARD_DIRECTORY = "rank_shards"
 
@@ -140,69 +136,21 @@ def rank_layout(cfg, selection) -> dict:
             "local_grasp_counts": list(grasps), "max_local_grasps": max(grasps)}
 
 
-def shard_path(model_path, iteration: int, token: str, rank: int, world_size: int) -> Path:
-    """The rank's checkpoint shard of one save point: rank_shards/it<iteration>_<token>.rank<r>of<W>.shard.pt next to
-    the model file (its own name per save point: a retried or later save never replaces a file a model names)."""
-    return Path(model_path).parent / SHARD_DIRECTORY / f"it{int(iteration)}_{token}.rank{rank}of{world_size}.shard.pt"
+def shard_path(model_path, iteration: int, rank: int, world_size: int) -> Path:
+    """The rank's shard of the checkpoint of update ``iteration``, next to its model file."""
+    return Path(model_path).parent / SHARD_DIRECTORY / f"it{int(iteration)}.rank{rank}of{world_size}.shard.pt"
 
 
-def rows_path(model_path, iteration: int, token: str, rank: int) -> Path:
-    """The rank's rows file of one save point: rank_shards/<ROWS_FILE_STEM>_it<iteration>_<token>.rank<r>.pt next to
-    the model file. A rank keeps the rows of its latest published save point only: it removes the previous one's after
-    the next model file is published (KestrelRunner._retire_rows)."""
-    return Path(model_path).parent / SHARD_DIRECTORY / f"{ROWS_FILE_STEM}_it{int(iteration)}_{token}.rank{rank}.pt"
+def rows_path(model_path, iteration: int, rank: int) -> Path:
+    """The rank's file of its continuation pool's rows at update ``iteration``."""
+    return Path(model_path).parent / SHARD_DIRECTORY / f"rows_it{int(iteration)}.rank{rank}.bin"
 
 
-def superseded(model_path, reference: dict, rank: int, world_size: int) -> bool:
-    """Whether a later PUBLISHED save point of this directory retired the rows file ``reference`` names (a shard's rows
-    reference): the first later model file (model_<N>.pt, N above the reference's iteration, a non-empty file) must
-    register, for this rank, a shard (its sha256 the model's entry) that names that rows file as the one it supersedes.
-    The only case in which a save point's rows file may be gone."""
-    import re
-
-    from manipulation.tasks.kestrel.core.checkpoint import store
-    from manipulation.tasks.kestrel.core.checkpoint.schema import INFOS_KEY
-
-    directory = Path(model_path).parent
-    pattern = re.compile(r"model_(\d+)\.pt")
-    later = sorted((int(match.group(1)), entry) for entry in directory.iterdir()
-                   if (match := pattern.fullmatch(entry.name)) is not None and int(match.group(1)) > reference["iteration"]
-                   and entry.is_file() and entry.stat().st_size > 0)
-    if not later:
-        return False
-    try:
-        # The model's own registration of this rank's shard (its tensors memory-mapped, not read).
-        model = torch.load(later[0][1], weights_only=True, map_location="cpu", mmap=True)
-        shards = model["infos"][INFOS_KEY]["state"]["target_sampler"]["shards"]
-        entry = shards[int(rank)]
-        if (len(shards) != int(world_size) or entry.get("rank") != int(rank)
-                or model["iter"] != later[0][0]):
-            return False
-        successor, sha256 = store.load_hashed(directory / entry["file"])
-    except Exception:
-        return False
-    return sha256 == entry["sha256"] and successor.get("supersedes") == reference["file"]
-
-
-def digest_words(sha256: str) -> list[int]:
-    """A sha256 hex digest (32 bytes) as four signed 64-bit words (the fixed status words)."""
-    raw = bytes.fromhex(sha256)
-    return [int.from_bytes(raw[8 * k:8 * k + 8], "little", signed=True) for k in range(4)]
-
-
-def sha256_of_words(words) -> str:
-    """digest_words' inverse."""
-    return b"".join(int(word).to_bytes(8, "little", signed=True) for word in words).hex()
-
-
-def token_word(token: str) -> int:
-    """A save point's token (8 bytes, 16 hex digits) as one signed 64-bit status word."""
-    return int.from_bytes(bytes.fromhex(token), "little", signed=True)
-
-
-def word_token(word) -> str:
-    """token_word's inverse."""
-    return int(word).to_bytes(8, "little", signed=True).hex()
+def rows_files(model_path, rank: int) -> dict[int, Path]:
+    """The rank's rows files next to a model file, by update."""
+    pattern = re.compile(rf"rows_it(\d+)\.rank{int(rank)}\.bin")
+    files = (Path(model_path).parent / SHARD_DIRECTORY).glob("rows_it*.bin")
+    return {int(match[1]): path for path in files if (match := pattern.fullmatch(path.name))}
 
 
 def rng_state(device) -> dict:
@@ -486,6 +434,6 @@ class LocalLadderTaskState:
 
 
 __all__ = ["LocalLadderTaskState", "PUBLISH_STATUS_WORDS", "SHARD_DIRECTORY", "SHARD_SCHEMA", "SHARD_STATUS_WORDS",
-           "SHARD_VERSION", "digest", "digest_words", "fresh_rng", "grasp_map", "local_grasp_counts",
-           "local_target_counts", "rank_layout", "restore_rng", "rng_state", "rows_path", "run_selection",
-           "sha256_of_words", "shard_path", "shared_targets", "superseded", "token_word", "word_token"]
+           "SHARD_VERSION", "digest", "fresh_rng", "grasp_map", "local_grasp_counts", "local_target_counts",
+           "rank_layout", "restore_rng", "rng_state", "rows_files", "rows_path", "run_selection", "shard_path",
+           "shared_targets"]

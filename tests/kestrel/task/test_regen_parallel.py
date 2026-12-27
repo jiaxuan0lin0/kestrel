@@ -214,18 +214,20 @@ def test_one_fold_of_posture_and_revd_equals_two():
     near cells and per-list entries of the two calls the 12-01 pipeline made."""
     fold = _module(SCRIPTS / "fold_arm_start_rejects.py", "fold_arm_start_rejects")
     rng = np.random.default_rng(0)
-    per = 40
-    near = {t: rng.random((3, 4, per)) < 0.4 for t in (5, 9, 11)}
-    posture = {t: near[t] & (rng.random(near[t].shape) < 0.3) for t in (5, 9)}
-    folded = {t: near[t] & ~posture.get(t, np.zeros_like(near[t])) for t in near}
-    revd = {t: folded[t] & (rng.random(near[t].shape) < 0.3) for t in (9, 11)}
-    pack = lambda masks: {t: np.packbits(m, axis=-1) for t, m in masks.items()}  # noqa: E731
-    first, entries_1, _ = fold.fold_near(near, [("posture", "p.npz", (pack(posture), None))])
-    second, entries_2, _ = fold.fold_near(first, [("posture_revd", "r.npz", (pack(revd), None))])
-    one, entries, _ = fold.fold_near(near, [("posture", "p.npz", (pack(posture), None)),
-                                            ("posture_revd", "r.npz", (pack(revd), None))])
-    assert all(np.array_equal(one[t], second[t]) for t in near)
-    assert entries == {**entries_1, **entries_2}
+    cells = 40
+    near = rng.random((9, 4, cells)) < 0.4
+    posture = near & (rng.random(near.shape) < 0.3)
+    posture[6:] = False  # a target without a rejected cell
+    revd = near & ~posture & (rng.random(near.shape) < 0.3)
+    columns = {"target_ids": np.array([5, 9, 11]), "orientation_first": np.array([0, 3, 6, 9]),
+               "near_mask": np.packbits(near, axis=-1)}
+    lists = [("posture", "p", np.packbits(posture, axis=-1)), ("posture_revd", "r", np.packbits(revd, axis=-1))]
+    first, entries_1, _ = fold.fold_near(columns, cells, lists[:1])
+    second, entries_2, _ = fold.fold_near({**columns, "near_mask": first}, cells, lists[1:])
+    one, entries, _ = fold.fold_near(columns, cells, lists)
+    assert np.array_equal(one, second) and np.array_equal(one, np.packbits(near & ~posture & ~revd, axis=-1))
+    assert entries == {**entries_1, **entries_2} and entries["posture"]["targets"] == 2
+    assert entries["posture"]["newly_cleared_cells"] == posture.sum()
 
 
 def test_threaded_npz_reader(tmp_path):
@@ -239,45 +241,3 @@ def test_threaded_npz_reader(tmp_path):
     assert out.keys() == arrays.keys()
     assert all(out[k].dtype == v.dtype and np.array_equal(out[k], v) for k, v in arrays.items())
     assert read_npz(tmp_path / "x.npz", keys={"a3", "b"}, threads=2).keys() == {"a3", "b"}
-
-
-def test_refs_builds_the_patch_table_reference_patches_builds(monkeypatch):
-    """refs.py's patch table, its targets built in chunks by a pool, is reference_patches.build_for's arrays (on every
-    200th target of the set's reference table)."""
-    import refs
-
-    from manipulation.tasks.kestrel.core.mdp import reference_patches
-    from manipulation.tasks.kestrel.core.targets import reference_contacts
-
-    name = "newton_pilot100x10_restmodes"
-    read = reference_contacts.read_reference_table
-
-    def every_200th(path):
-        payload, digest = read(path)
-        return {**payload, "targets": payload["targets"][::200]}, digest
-
-    monkeypatch.setattr(reference_contacts, "read_reference_table", every_200th)
-    expected = reference_patches.patch_arrays(reference_patches.build_for(name))
-    actual = reference_patches.patch_arrays(refs.build_patches(name, 3, pool_factory=_in_process_pool))
-    assert len(expected["target_ids"]) > 20
-    assert set(actual) == set(expected)
-    for key, value in expected.items():
-        assert actual[key].dtype == value.dtype and actual[key].tobytes() == value.tobytes(), key
-
-
-def test_refs_rebinds_the_reference_table_only_where_the_annotation_agrees():
-    """The rebound reference table keeps every contact and carries the annotation's digest; a contact whose finger the
-    annotation binds differently is refused (the table must then be rebuilt from its labels)."""
-    import copy
-    import hashlib
-
-    import refs
-
-    annotation = json.dumps({"bodies": [{"body_name": "right_index_DP", "finger_index": 1}]}).encode()
-    payload = {"schema": "s", "geometry_sha256": "old", "targets": [
-        {"target_id": 7, "contacts": [{"link": "right_index_DP", "finger": 1}, {"link": "right_hand_C_MC", "finger": -1}]}]}
-    rebound = refs.rebound_reference_table(copy.deepcopy(payload), annotation)
-    assert rebound == {**payload, "geometry_sha256": hashlib.sha256(annotation).hexdigest()}
-    payload["targets"][0]["contacts"][0]["finger"] = 2
-    with pytest.raises(ValueError, match="rebuild the table"):
-        refs.rebound_reference_table(payload, annotation)

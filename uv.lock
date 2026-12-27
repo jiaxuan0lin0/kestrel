@@ -517,6 +517,7 @@ dependencies = [
     { name = "botocore" },
     { name = "coacd" },
     { name = "daqp" },
+    { name = "kestrel-native" },
     { name = "einops" },
     { name = "fast-simplification" },
     { name = "filelock" },
@@ -613,6 +614,7 @@ requires-dist = [
     { name = "cmeel-eigen", marker = "extra == 'detour'", specifier = "==3.4.1" },
     { name = "coacd", specifier = ">=1.0.7" },
     { name = "daqp", specifier = "==0.8.5" },
+    { name = "kestrel-native", directory = "native" },
     { name = "einops" },
     { name = "fast-simplification", specifier = ">=0.1.11" },
     { name = "filelock" },
@@ -690,6 +692,17 @@ provides-extras = ["cu130", "cpu", "detour"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
+
+[[package]]
+name = "kestrel-native"
+version = "0.1.0"
+source = { directory = "native" }
+dependencies = [
+    { name = "numpy" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "numpy", specifier = ">=2" }]
 
 [[package]]
 name = "eigenpy"

@@ -6,9 +6,9 @@
 
 A reject list (.npz) names near starts to drop: ``target_id`` (int64), ``orientation`` (the orientation's index within
 the target), ``level`` (index into arm_starts.START_LEVELS) and ``cell`` (index within the orientation; -1 drops every
-cell of that (orientation, level) pair) - or, with ``format`` = "masks", per target ``t<id>_reject_mask`` packed like the
-table's near_mask - the physics filter's (the reset plus zero actions under the FR3 hold) and the
-posture rule's (the gallery's thresholds over derive_arm_starts' labels). Their bits are cleared in ``near_mask``; the
+cell of that (orientation, level) pair): the physics filter's (the reset plus zero actions under the FR3 hold). Or it is
+one mask of the table's near_mask's shape, row for row (``REJECT_MASK`` in a file of store.write_arrays): the posture
+rule's (the gallery's thresholds over derive_arm_starts' labels). Their bits are cleared in ``near_mask``; the
 hover masks and everything else stay.
 
 A keep list (``--keep``, review 12-01; the same row format, every ``cell`` >= 0) names cells that keep their own
@@ -49,81 +49,112 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 from manipulation.tasks.kestrel.core.artifacts import content_digest  # noqa: E402
+from manipulation.tasks.kestrel.core.checkpoint import store  # noqa: E402
 from manipulation.tasks.kestrel.core.mdp import arm_starts as starts  # noqa: E402
 from manipulation.tasks.kestrel.core.targets.derived_inputs import write_assembled_header  # noqa: E402
 from manipulation.tasks.kestrel.core.targets.target_set import load as load_target_set  # noqa: E402
 
 GENERATED_KEYS = ("target_ids", "near_cell_counts", "hover_cell_counts", "layout")
 ROW_KEYS = ("target_id", "orientation", "level", "cell")
+REJECT_MASK = "reject_mask"
 
 
-def read_list(file) -> tuple[dict[int, np.ndarray] | None, dict[str, np.ndarray] | None]:
-    """A list file: (packed masks per target, None) for ``format`` = "masks", else (None, the ROW_KEYS arrays)."""
+def read_list(file):
+    """A list file: its packed mask, or the ROW_KEYS arrays of a list of rows."""
+    if Path(file).suffix != ".npz":
+        return store.read_arrays(file)[REJECT_MASK].numpy()
     with np.load(file, allow_pickle=False) as data:
-        if "format" in data.files and str(data["format"]) == "masks":
-            return ({int(key[1:].removesuffix("_reject_mask")): np.array(data[key]) for key in data.files
-                     if key.endswith("_reject_mask")}, None)
-        return None, {key: np.asarray(data[key], dtype=np.int64) for key in ROW_KEYS}
+        return {key: np.asarray(data[key], dtype=np.int64) for key in ROW_KEYS}
 
 
-def _check_rows(near: np.ndarray, o, level, cell, file, target) -> None:
-    if ((o < 0) | (o >= near.shape[0]) | (level < 0) | (level >= near.shape[1]) | (cell < -1)
-            | (cell >= near.shape[2])).any():
-        raise ValueError(f"{file}: target {target} names an index outside its table")
+class TableRows:
+    """Where the pairs that a list names stand in a table's columns: (row, level) of (target, orientation, level)."""
+
+    def __init__(self, columns: dict) -> None:
+        self.ids, self.first = np.asarray(columns["target_ids"]), np.asarray(columns["orientation_first"])
+        self.levels = columns["near_mask"].shape[1]
+
+    def __call__(self, file, rows: dict) -> tuple[np.ndarray, np.ndarray]:
+        target, orientation, level = (rows[key] for key in ROW_KEYS[:3])
+        index = np.searchsorted(self.ids, target).clip(max=len(self.ids) - 1)
+        if (self.ids[index] != target).any():
+            raise ValueError(f"{file}: target {target[self.ids[index] != target][0]} is not in the table")
+        row = self.first[index] + orientation
+        outside = (orientation < 0) | (row >= self.first[index + 1]) | (level < 0) | (level >= self.levels)
+        if outside.any():
+            raise ValueError(f"{file}: target {target[outside][0]} names an index outside its table")
+        return row, level
+
+    def target(self, row: int) -> int:
+        return int(self.ids[np.searchsorted(self.first, row, side="right") - 1])
 
 
-def fold_near(original: dict[int, np.ndarray], rejects: list, keeps: list = ()) -> tuple[dict, dict, dict]:
-    """The near cells after the lists: ``original`` {target: (O, L, C) bool} the table's near cells, ``rejects`` and
-    ``keeps`` lists of (name, file, (masks, rows)) as read_list gives them. Returns ({target: near after}, {name: reject
-    entry}, {name: keep entry}); every list is checked against ``original`` (a cell two lists name is fine)."""
-    per = next(iter(original.values())).shape[-1] if original else 0
+def _bits(cell: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(the byte, the bit in it) of each cell in a packed mask (np.packbits order)."""
+    return cell >> 3, (0x80 >> (cell & 7)).astype(np.uint8)
+
+
+def fold_near(columns: dict, cells: int, rejects: list, keeps: list = ()) -> tuple[np.ndarray, dict, dict]:
+    """The packed near cells (R, L, bytes) after the lists: ``columns`` a table's (arm_starts.table_columns) with
+    ``cells`` cells per orientation, ``rejects`` and ``keeps`` lists of (name, file, list) as read_list gives them. Returns (near
+    after, {name: reject entry}, {name: keep entry}); every list is checked against the table (a cell two lists name is
+    fine)."""
+    near, at = columns["near_mask"], TableRows(columns)
+    stored = np.concatenate(starts.over_rows(lambda s: near[s].any(-1), len(near)))  # (R, L): the pair has a near cell
     # The cells rejected by themselves (masks, per-cell rows) and the pairs dropped whole (cell -1): a keep list
     # answers the latter only.
-    by_cell = {t: np.zeros_like(near) for t, near in original.items()}
-    by_pair = {t: np.zeros_like(near) for t, near in original.items()}
-    cleared = lambda: sum(int((by_cell[t] | by_pair[t]).sum()) for t in original)  # noqa: E731
-    entries, keep_entries = {}, {}
-    for name, file, (masks, rows) in rejects:
-        before = cleared()
-        if rows is None:
-            for target, packed in masks.items():
-                reject = np.unpackbits(packed, axis=-1)[..., :per].astype(bool)
-                if target not in original or reject.shape != original[target].shape or (
-                        reject & ~original[target]).any():
-                    raise ValueError(f"{file}: target {target} rejects a near start its table does not store")
-                by_cell[target] |= reject
-            entry = {"format": "masks", "targets": len(masks)}
+    by_cell, by_pair, kept = np.zeros_like(near), np.zeros(near.shape[:2], bool), np.zeros_like(near)
+
+    def gone(s: slice) -> np.ndarray:
+        return near[s] & (by_cell[s] | np.where(by_pair[s][..., None], ~kept[s], np.uint8(0)))
+
+    def count() -> int:
+        return sum(starts.over_rows(lambda s: int(np.bitwise_count(gone(s)).sum(dtype=np.int64)), len(near)))
+
+    def rows_of(file, rows: dict, low: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        row, level = at(file, rows)
+        if ((rows["cell"] < low) | (rows["cell"] >= cells)).any():
+            raise ValueError(f"{file}: a row names a cell outside the table")
+        return row, level, rows["cell"]
+
+    entries, keep_entries, before = {}, {}, 0
+    for name, file, listed in rejects:
+        if isinstance(listed, dict):
+            row, level, cell = rows_of(file, listed, -1)
+            whole = cell == -1
+            byte, bit = _bits(cell[~whole])
+            if not stored[row[whole], level[whole]].all() or not (near[row[~whole], level[~whole], byte] & bit).all():
+                raise ValueError(f"{file} names a near start its table does not store")
+            by_pair[row[whole], level[whole]] = True
+            np.bitwise_or.at(by_cell, (row[~whole], level[~whole], byte), bit)
+            entry = {"format": "rows", "rows": len(row), "whole_pairs": int(whole.sum())}
         else:
-            whole_pairs = 0
-            for target in np.unique(rows["target_id"]).tolist():
-                if target not in original:
-                    raise ValueError(f"{file}: target {target} is not in the table")
-                near = original[target]
-                mine = rows["target_id"] == target
-                o, level, cell = rows["orientation"][mine], rows["level"][mine], rows["cell"][mine]
-                _check_rows(near, o, level, cell, file, target)
-                whole = cell == -1
-                if not near[o[whole], level[whole]].any(-1).all() or not near[o[~whole], level[~whole],
-                                                                                 cell[~whole]].all():
-                    raise ValueError(f"{file}: target {target} names a near start its table does not store")
-                by_pair[target][o[whole], level[whole]] |= near[o[whole], level[whole]]
-                by_cell[target][o[~whole], level[~whole], cell[~whole]] = True
-                whole_pairs += int(whole.sum())
-            entry = {"format": "rows", "rows": int(len(rows["target_id"])), "whole_pairs": whole_pairs}
-        entries[name] = {"path": str(file), **entry, "newly_cleared_cells": cleared() - before}
-    kept = {t: np.zeros_like(near) for t, near in original.items()}
-    removed = lambda: sum(int((by_cell[t] | (by_pair[t] & ~kept[t])).sum()) for t in original)  # noqa: E731
-    for name, file, (masks, rows) in keeps:
-        before = removed()
-        for target in np.unique(rows["target_id"]).tolist():
-            mine = (rows["target_id"] == target) & (rows["cell"] >= 0)  # a keep names cells, not whole pairs
-            o, level, cell = rows["orientation"][mine], rows["level"][mine], rows["cell"][mine]
-            _check_rows(original[target], o, level, cell, file, target)
-            kept[target][o, level, cell] = True
-        keep_entries[name] = {"path": str(file), "format": "rows", "rows": int(len(rows["target_id"])),
-                              "kept_cells": before - removed()}
-    after = {t: near & ~(by_cell[t] | (by_pair[t] & ~kept[t])) for t, near in original.items()}
-    return after, entries, keep_entries
+            def add(s: slice) -> np.ndarray:
+                if (listed[s] & ~near[s]).any():
+                    raise ValueError(f"{file} rejects a near start its table does not store")
+                by_cell[s] |= listed[s]
+                return listed[s].any((1, 2))
+
+            rows_with = np.concatenate(starts.over_rows(add, len(near)))
+            entry = {"format": "masks", "targets": int((starts.target_sums(rows_with, at.first) > 0).sum())}
+        after = count()
+        entries[name], before = {"path": str(file), **entry, "newly_cleared_cells": after - before}, after
+    for name, file, listed in keeps:
+        named = {key: value[listed["cell"] >= 0] for key, value in listed.items()}  # cells, not whole pairs
+        row, level, cell = rows_of(file, named, 0)
+        byte, bit = _bits(cell)
+        np.bitwise_or.at(kept, (row, level, byte), bit)
+        after = count()
+        keep_entries[name] = {"path": str(file), "format": "rows", "rows": len(listed["cell"]),
+                              "kept_cells": before - after}
+        before = after
+    left = np.empty_like(near)
+
+    def write(s: slice) -> None:
+        left[s] = near[s] & ~gone(s)
+
+    starts.over_rows(write, len(near))
+    return left, entries, keep_entries
 
 
 def read_feedforward(file) -> dict:
@@ -145,55 +176,34 @@ def read_feedforward(file) -> dict:
     return rows
 
 
-def check_rung_coverage(lists: list, after: dict[int, np.ndarray]) -> None:
-    """The rung lists of one call (``lists``: (file, rows) as read_feedforward gives them) against the folded near
-    cells ``after`` ({target: (O, L, C) bool}; Codex p3b2 High 2 / 4): every (orientation, level) pair that keeps a near
-    cell gets exactly one rung row over all the lists (no pair twice - within a list or across lists - and no surviving
-    pair left at the assembly's NO_RUNG), and no list names a pair that keeps no near cell (a stale or unreconciled
-    list)."""
-    named = {t: np.zeros(near.shape[:2], np.int64) for t, near in after.items()}
-    for file, rows in lists:
-        for target in np.unique(rows["target_id"]).tolist():
-            if target not in after:
-                raise ValueError(f"{file}: target {target} is not in the table")
-            mine = rows["target_id"] == target
-            o, level = rows["orientation"][mine], rows["level"][mine]
-            count, levels = named[target].shape
-            if ((o < 0) | (o >= count) | (level < 0) | (level >= levels)).any():
-                raise ValueError(f"{file}: target {target} names an index outside its table")
-            np.add.at(named[target], (o, level), 1)
-    for target, near in after.items():
-        surviving = near.any(-1)
-        if (named[target] > 1).any():
-            raise ValueError(f"target {target}: a pair has more than one feed-forward rung row")
-        if (named[target].astype(bool) & ~surviving).any():
-            raise ValueError(f"target {target}: a feed-forward rung row names a pair left without near cells")
-        if (surviving & (named[target] == 0)).any():
-            raise ValueError(f"target {target}: a pair keeps near cells but has no feed-forward rung row")
+def check_rung_coverage(lists: list, columns: dict) -> None:
+    """The rung lists of one call (``lists``: (file, rows) as read_feedforward gives them) against the folded table
+    (Codex p3b2 High 2 / 4): every (orientation, level) pair that keeps a near cell gets exactly one rung row over all
+    the lists (no pair twice - within a list or across lists - and no surviving pair left at the assembly's NO_RUNG), and no
+    list names a pair that keeps no near cell (a stale or unreconciled list)."""
+    near, at = columns["near_mask"], TableRows(columns)
+    surviving = np.concatenate(starts.over_rows(lambda s: near[s].any(-1), len(near)))
+    pairs = [np.ravel_multi_index(at(file, rows), surviving.shape) for file, rows in lists]
+    named = np.bincount(np.concatenate(pairs), minlength=surviving.size).reshape(surviving.shape)
+    for wrong, what in ((named > 1, "a pair has more than one feed-forward rung row"),
+                        ((named > 0) & ~surviving, "a feed-forward rung row names a pair left without near cells"),
+                        (surviving & (named == 0), "a pair keeps near cells but has no feed-forward rung row")):
+        if wrong.any():
+            raise ValueError(f"target {at.target(int(np.flatnonzero(wrong.any(1))[0]))}: {what}")
 
 
-def fold_feedforward(tables: dict[int, dict], file, rows: dict) -> dict:
-    """Set the feed-forward rungs of one rung list (``rows`` as read_feedforward gives them) in ``tables`` ({target:
-    TABLE_ARRAYS}, in place); returns its entry (path, pairs, held-up pairs, usable (pair, cell) entries)."""
+def fold_feedforward(columns: dict, file, rows: dict) -> dict:
+    """Set the feed-forward rungs of one rung list (``rows`` as read_feedforward gives them) in a table's column
+    ``feedforward_rung``, in place; returns its entry (path, pairs, held-up pairs, usable (pair, cell) entries)."""
     from manipulation.tasks.kestrel.core.mdp.start_bins import NO_RUNG
 
     rung = rows["rung"]
-    held = 0
-    for target in np.unique(rows["target_id"]).tolist():
-        if target not in tables:
-            raise ValueError(f"{file}: target {target} is not in the table")
-        mine = rows["target_id"] == target
-        o, level, value = rows["orientation"][mine], rows["level"][mine], rung[mine]
-        table = tables[target]
-        count, levels = table["feedforward_rung"].shape[:2]
-        if ((o < 0) | (o >= count) | (level < 0) | (level >= levels)).any():
-            raise ValueError(f"{file}: target {target} names an index outside its table")
-        lifted = table["lift_m"][o, level] > 0.0
-        if (~lifted & (value != 0).any(1)).any():
-            raise ValueError(f"{file}: target {target} gives a start on the table (lift 0) a rung other than 0")
-        table["feedforward_rung"][o, level] = value
-        held += int(lifted.sum())
-    return {"path": str(file), "pairs": int(len(rung)), "held_up_pairs": held,
+    row, level = TableRows(columns)(file, rows)
+    lifted = columns["lift_m"][row, level] > 0.0
+    if (~lifted & (rung != 0).any(1)).any():
+        raise ValueError(f"{file} gives a start on the table (lift 0) a rung other than 0")
+    columns["feedforward_rung"][row, level] = rung
+    return {"path": str(file), "pairs": len(rung), "held_up_pairs": int(lifted.sum()),
             "usable_entries": int((rung != NO_RUNG).sum())}
 
 
@@ -213,9 +223,9 @@ def main() -> int:
     target_set = load_target_set(args.target_set)
     path = args.table or target_set.verified_derived_path(starts.ARM_START_COLUMNS_KIND)
     output = args.output or path
-    metadata, tables = starts.read_entries(path)
+    metadata, columns = starts.table_columns(path)
     per = starts.cells_per_orientation({name: metadata[name] for name in ("region_m", "cell_m", "yaw_bins")})
-    original = {t: np.unpackbits(table["near_mask"], axis=-1)[..., :per].astype(bool) for t, table in tables.items()}
+    stored = int(starts.set_cells_per_row(columns["near_mask"]).sum())
     folded, keeps = dict(metadata.get("rejects", {})), dict(metadata.get("keeps", {}))
     feedforward = dict(metadata.get("feedforward", {}))
     lists = {"reject": [], "keep": []}
@@ -228,15 +238,14 @@ def main() -> int:
             names.add(name)
             if kind != "feedforward":
                 lists[kind].append((name, file, read_list(file)))
-    after, entries, keep_entries = fold_near(original, lists["reject"], lists["keep"])
+    near, entries, keep_entries = fold_near(columns, per, lists["reject"], lists["keep"])
     for name, entry in entries.items():
         folded[name] = {**entry, "sha256": hashlib.sha256(Path(entry["path"]).read_bytes()).hexdigest()}
         print(f"[FOLD] {name}: {json.dumps(folded[name])}", flush=True)
     for name, entry in keep_entries.items():
         keeps[name] = entry
         print(f"[FOLD] keep {name}: {json.dumps(keeps[name])}", flush=True)
-    for target, table in tables.items():
-        table["near_mask"] = np.packbits(after[target], axis=-1)
+    columns = {**columns, "near_mask": near, "feedforward_rung": np.array(columns["feedforward_rung"])}
     rung_lists = [(spec.partition("=")[2], read_feedforward(spec.partition("=")[2])) for spec in args.feedforward]
     # One ladder and one physics-cell record per table: every list of the call and any list folded before agree.
     records = {(tuple(rows["ladder"].tolist()), json.dumps(rows["start_bins"], sort_keys=True))
@@ -247,10 +256,10 @@ def main() -> int:
     if len(records) > 1:
         raise ValueError("The rung lists (and the table's folded rungs) disagree on the ladder or the physics cells.")
     if rung_lists:
-        check_rung_coverage(rung_lists, after)
+        check_rung_coverage(rung_lists, columns)
     for spec, (file, rows) in zip(args.feedforward, rung_lists):
         name = spec.partition("=")[0]
-        feedforward[name] = {**fold_feedforward(tables, file, rows),
+        feedforward[name] = {**fold_feedforward(columns, file, rows),
                              "sha256": hashlib.sha256(Path(file).read_bytes()).hexdigest()}
         print(f"[FOLD] feedforward {name}: {json.dumps(feedforward[name])}", flush=True)
     kept = {key: value for key, value in metadata.items() if key not in GENERATED_KEYS
@@ -264,7 +273,7 @@ def main() -> int:
         kept["feedforward_ladder"] = [float(v) for v in rung_lists[0][1]["ladder"]]
         kept["start_bins"] = rung_lists[0][1]["start_bins"]
     kept["counts_scope"] = "generation, before the folded rejects (near_cell_counts are after them)"
-    starts.write_arm_start_table(output, tables, kept)
+    starts.write_table_columns(output, columns, kept)
     parameters = {"rejects": {n: v["newly_cleared_cells"] for n, v in folded.items()}}
     if keeps:
         parameters["keeps"] = {n: v["kept_cells"] for n, v in keeps.items()}
@@ -277,9 +286,8 @@ def main() -> int:
                                         "parameters": {"controls_digest": content_digest(metadata["controls"])}},
                                        {"producer": "fold_arm_start_rejects", "inputs": inputs,
                                         "parameters": parameters}])
-    near = sum(int(np.unpackbits(t["near_mask"]).sum()) for t in tables.values())
-    removed = sum(int((original[t] & ~after[t]).sum()) for t in tables)
-    print(f"[FOLD] {output}: {near} near cells kept, {removed} cleared", flush=True)
+    left = int(starts.set_cells_per_row(near).sum())
+    print(f"[FOLD] {output}: {left} near cells kept, {stored - left} cleared", flush=True)
     return 0
 
 

@@ -18,10 +18,18 @@ own page.
 - Linux with glibc 2.35 or newer (Ubuntu 22.04 or newer), on x86_64 or aarch64.
 - An NVIDIA GPU with driver 580 or newer (CUDA 13).
 - [uv](https://docs.astral.sh/uv/) (tested with 0.12) and `git`.
+- A C compiler (`cc`) and [Rust](https://rustup.rs) with `rustup`: `uv` compiles `native/`, the CPU-heavy parts of this
+  project.
+
+`train/setup.sh` runs the commands of the first box except the last one. Where `uv` or Rust is missing, it installs them into
+`.tools/` of the repository, without administrator rights.
+
+More requirements:
+
 - About 9 GB of disk space for the environment, and about as much for the download cache of `uv`. For the runs, 100 GB of free
   space; checkpoints are large.
 - `numactl`, so that `train/launch.sh` can bind each GPU process to its CPU cores.
-- Only to [make the training data yourself](../train/PREPARE.md): `jq`, `g++`, and the extra `detour`
+- Only to [make the training data yourself](../train/PREPARE.md): `g++` and the extra `detour`
   (`uv sync --extra cu130 --extra detour`).
 
 Isaac Sim, Omniverse Kit and PhysX are not needed.
@@ -107,6 +115,8 @@ Run the first command of the [Quick start](../README.md#quick-start) before any 
 
 - **`compute capability ... has no PyTorch binary` or `no kernel image is available`.** The locked PyTorch build does not
   support this GPU.
+- **`Failed to build kestrel-native`.** Rust or `cc` is missing or too old: run `train/setup.sh`, which installs the version of
+  `native/rust-toolchain.toml`.
 - **aarch64.** `psutil` and `PyOpenGL-accelerate` have no wheel there, so `uv sync` compiles them and needs a C compiler. Open3D
   is 0.20.0 instead of 0.19.0. All other packages have the same version as on x86_64.
 - **`Distribution not found at: .../third_party/IsaacLab/source/isaaclab` during `uv sync`.** The Isaac Lab submodule is

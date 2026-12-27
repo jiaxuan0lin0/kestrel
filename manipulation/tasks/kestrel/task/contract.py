@@ -274,10 +274,9 @@ def build_training_contract(runner) -> Built:
             # With object_placement "replicated" nothing depends on the number of ranks: a resume may use another one.
             "rank_local": {**runner.rank_layout, **(
                 {"sampler": "one_state_for_all_ranks_in_the_model_file",
-                 "pool_and_rows": "per_rank_shard_and_rows_file_per_save_point_in_rank_shards_dropped_on_another_rank_"
-                                  "count",
+                 "pool_and_rows": "per_rank_files_in_rank_shards_dropped_on_another_rank_count",
                  "log": "one_gather_object_per_update_the_run_tables_in_rank_0s_part"} if runner.shared_targets else
-                {"sampler_pool_and_rows": "per_rank_shard_and_rows_file_per_save_point_in_rank_shards",
+                {"sampler_pool_and_rows": "per_rank_files_in_rank_shards",
                  "log": "one_gather_object_per_update_pickled_status_times_extras_and_padded_per_target_parts"})},
         },
         {

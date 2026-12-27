@@ -17,7 +17,6 @@ from ..checkpoint.schema import (
     INFOS_KEY,
     IncompatibleCheckpoint,
     json_compatible,
-    read_header,
 )
 from ..checkpoint.shared_contract import (
     Built,
@@ -111,9 +110,8 @@ class StageRunner(OnPolicyRunner):
     _sapg = None
     # Whether current_learning_iteration came from a loaded checkpoint: its "iter", the last iteration it completed.
     _loaded_iteration_completed = False
-    # The model file being loaded: its "iter" while load() runs, and the sha256 of the bytes load() read.
+    # The model file being loaded: its "iter" while load() runs.
     _loading_iteration = None
-    _loaded_sha256 = None
 
     def __init__(self, env, train_cfg: dict, log_dir: str | None=None, device: str="cpu", *, log_dir_override: str | None=None,
                  amendments: Mapping[str, str] | None=None) -> None:
@@ -502,11 +500,7 @@ class StageRunner(OnPolicyRunner):
         self._loading_contract = None
         self._amendment_details = {}
         try:
-            # Hashed and read through one open descriptor: the digest is of the bytes loaded, even if the path is
-            # replaced meanwhile (the resume's agreement compares it across ranks).
-            loaded, digest = store.load_hashed(path, map_location or "cpu")
-            header = read_header(loaded)
-            self._loaded_sha256 = digest
+            loaded, header = store.read(path, map_location or "cpu")
             self._loading_iteration = loaded.get("iter")
             self._loading_contract = _readonly_contract(header.contract)
             store.require_stage(header, self.STAGE_ID)
@@ -524,13 +518,13 @@ class StageRunner(OnPolicyRunner):
                 self.alg.split_teacher.load_state_dict(header.state["split_teacher"])
             self._amendment_details = {}
             self.load_state(header.state, self._amendments)
-            self._provenance = copy.deepcopy(header.provenance) + [provenance.resumed(path, digest, header.stage, loaded["iter"])]
+            self._provenance = [*copy.deepcopy(header.provenance), provenance.resumed(path, header.stage, loaded["iter"])]
             if self._amendments:
                 if (set(self._amendment_details) != set(self._amendments) or not json_compatible(self._amendment_details)
                         or any(not isinstance(detail, dict) or set(detail) != {"from", "to"}
                                for detail in self._amendment_details.values())):
                     raise RuntimeError("Applied amendments must provide JSON provenance details")
-                self._provenance.append(provenance.amended(path, digest, loaded["iter"], self._amendment_details))
+                self._provenance.append(provenance.amended(path, loaded["iter"], self._amendment_details))
             if self._distributed_state is not None:
                 self._distributed_state.rebase()
             print(f"[INFO] {header.stage} -> {self.STAGE_ID}: restored checkpoint curricula.")

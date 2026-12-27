@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Make everything a training reads, from the object models to the start tables, on one machine. Every step writes a
-# result file at its final place in the data directory and is skipped once that file exists. Under Slurm, run the same
-# command inside an allocation.
+# Make everything a training reads, from the object models to the start tables, on all GPUs and CPUs that this shell may
+# use, or on all nodes of the Slurm job that runs it (scripts/kestrel/workers.py); then every node must see the data
+# directory. Every step writes a result file at its final place in the data directory and is skipped once that file exists.
 set -euo pipefail
 
 usage() {
@@ -11,8 +11,6 @@ Usage: train/prepare.sh --name NAME [options]
   --name NAME          Name of the new target set. Training then uses NAME_restmodes.
   --from N, --to N     First and last step (default: 1 and 14).
   --only N             Only this step.
-  --gpus N             GPUs to use (default: all visible ones).
-  --cpus N             CPU processes to use (default: the CPUs this shell may use).
   --envs N             Environments per GPU in step 13 (default: 8192, a 32 GB card).
   --grasps DIR         Source grasps of step 4: shard_000.npz and meta.json (default: datasets/source_grasps, ours).
   --rounds N           Most search rounds in step 4 (default: 10).
@@ -21,6 +19,7 @@ Usage: train/prepare.sh --name NAME [options]
   --list               Show the steps, what is done, the results and the usual times, and stop.
   --dry-run            Print the commands of the steps that would run, and stop.
 
+To use only some GPUs or CPUs of a machine, set CUDA_VISIBLE_DEVICES or start the script with taskset.
 Data directory: $KESTREL_DATA (default: <repository>/data). Results go to objects/, target_sets/ and tables/ in it;
 prepare/NAME/ has the logs and intermediate files. To repeat a step, delete its result and those of the later steps.
 Step 4 runs Dexonomy with its own Python: set DEXONOMY_PYTHON (default: third_party/Dexonomy/.venv/bin/python).
@@ -34,17 +33,16 @@ PYTHON="${KESTREL_PYTHON:-$ROOT/.venv/bin/python}"
 DATA="$(realpath -m "${KESTREL_DATA:-$ROOT/data}")"
 DEXONOMY="$ROOT/third_party/Dexonomy"
 DEXONOMY_PYTHON="${DEXONOMY_PYTHON:-$DEXONOMY/.venv/bin/python}"
-NAME="" FROM=1 TO=14 GPUS="" CPUS="$(nproc)" ENVS=8192 GRASPS="$DATA/datasets/source_grasps" ROUNDS=10
+NAME="" FROM=1 TO=14 ENVS=8192 GRASPS="$DATA/datasets/source_grasps" ROUNDS=10
 SIZES="0.8 0.9 1 1.1 1.2" LIST=0 DRY=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --name|--from|--to|--only|--gpus|--cpus|--envs|--grasps|--rounds|--sizes)
+        --name|--from|--to|--only|--envs|--grasps|--rounds|--sizes)
             [[ $# -ge 2 ]] || die "$1 needs a value"
             case "$1" in
                 --name) NAME="$2" ;; --from) FROM="$2" ;; --to) TO="$2" ;; --only) FROM="$2" TO="$2" ;;
-                --gpus) GPUS="$2" ;; --cpus) CPUS="$2" ;; --envs) ENVS="$2" ;; --grasps) GRASPS="$2" ;;
-                --rounds) ROUNDS="$2" ;; --sizes) SIZES="$2" ;;
+                --envs) ENVS="$2" ;; --grasps) GRASPS="$2" ;; --rounds) ROUNDS="$2" ;; --sizes) SIZES="$2" ;;
             esac
             shift 2 ;;
         --list) LIST=1; shift ;;
@@ -55,13 +53,16 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$NAME" =~ ^[a-z0-9_]+$ ]] || die "--name needs small letters, digits or '_'"
-for pair in "--from:$FROM" "--to:$TO" "--cpus:$CPUS" "--envs:$ENVS" "--rounds:$ROUNDS"; do
+for pair in "--from:$FROM" "--to:$TO" "--envs:$ENVS" "--rounds:$ROUNDS"; do
     [[ "${pair#*:}" =~ ^[1-9][0-9]*$ ]] || die "${pair%%:*} needs a positive number"
 done
 [[ "$SIZES" =~ ^[0-9.]+(\ [0-9.]+)*$ ]] || die "--sizes needs numbers with one space between them"
 (( FROM <= TO && TO <= 14 )) || die "the steps are 1 to 14"
 compgen -G "$ROOT/manipulation/tasks/kestrel/data/target_sets/$NAME-*" >/dev/null \
     && die "the repository already has a target set $NAME; choose another --name"
+
+# Names this start in the claims of shared work (scripts/kestrel/claims.py): a restarted job takes a killed one's pieces.
+export KESTREL_START="${KESTREL_START:-${SLURM_JOB_ID:-$(hostname)-$$}.${SLURM_RESTART_COUNT:-0}}"
 
 # ------------------------------------------------------------------------------------------------------------- places
 
@@ -83,8 +84,8 @@ sets() {
 TITLE=("" "robot model" "object models and distance grids" "shape codes" "target grasps" "resting poses" "target sets"
        "settled poses" "reference contacts" "arm starts" "way table" "detour labels" "detour field" "near start rows"
        "check")
-TIME=("" "in git" "20 min on 12 CPUs" "1 min, 1 GPU" "1 min per grasp and CPU, 1 GPU" "2 min, 1 GPU" "1 min"
-      "minutes, 1 GPU" "5 min" "not measured in full" "45 min on 112 CPUs" "1 min per object and GPU" "6 min, 1 GPU"
+TIME=("" "in git" "20 min on 12 CPUs" "1 min, 1 GPU" "25 s per grasp and CPU, 1 GPU" "2 min, 1 GPU" "1 min"
+      "minutes, 1 GPU" "2 min" "not measured in full" "1 h on 56 cores" "1 min per object and GPU" "1 h, 1 GPU"
       "minutes" "1 min")
 NEEDS=("" "" "" "2" "1 2" "2" "4 5" "6" "6" "7" "6" "6" "3 11" "3 7 8 9 10 12" "13")
 
@@ -131,9 +132,8 @@ if [[ -n "${CUDA_VISIBLE_DEVICES+set}" ]]; then  # set but empty: no GPU
 else
     mapfile -t DEVICES < <(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null || true)
 fi
-GPUS="${GPUS:-${#DEVICES[@]}}"
-[[ "$GPUS" =~ ^[0-9]+$ ]] && (( GPUS <= ${#DEVICES[@]} )) || die "--gpus $GPUS, but $(hostname) shows ${#DEVICES[@]}"
-DEVICES=("${DEVICES[@]:0:GPUS}")
+GPUS=$(( ${#DEVICES[@]} * ${SLURM_JOB_NUM_NODES:-1} ))  # about, when the nodes have different numbers of them
+CPUS="$(nproc)"
 need_gpu() { (( DRY || GPUS > 0 )) || die "step $STEP needs a GPU"; }
 
 export KESTREL_DATA="$DATA" PYTHONPATH="$ROOT" PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
@@ -150,6 +150,19 @@ run() {  # run LOG COMMAND...: one command with its own log
 }
 py() { local log="$1"; shift; run "$log" "$PYTHON" "$@"; }
 gpu_py() { local log="$1"; shift; run "$log" env CUDA_VISIBLE_DEVICES="${DEVICES[0]:-0}" "$PYTHON" "$@"; }
+everywhere() {  # everywhere LOG OPTIONS... -- ARGUMENTS...: a Python program on every GPU or node (workers.py, its options)
+    local log="$1" options=(); shift
+    while [[ "$1" != -- ]]; do options+=("$1"); shift; done; shift
+    run "$log" "$PYTHON" scripts/kestrel/workers.py "${options[@]}" --log "$WORK/logs/$log" -- "$PYTHON" "$@"
+}
+pieces() {  # pieces OBJECTS LARGEST: into how many pieces to divide the objects: one per GPU, of LARGEST objects at most
+    local least=$(( ($1 + $2 - 1) / $2 )) most=$(( GPUS < $1 ? GPUS : $1 ))
+    echo $(( most > least ? most : least ))
+}
+objects_of_set() {
+    (( DRY )) && echo 1 || "$PYTHON" -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["payload"]["objects"]))' \
+        "$REST_SET/target_set.json"
+}
 publish() {  # publish SOURCE TARGET: a finished file or folder to its final place, whole or not at all
     printf '   copy %q %q\n' "$1" "$2"
     (( DRY )) && return 0
@@ -166,6 +179,12 @@ source_file() { (( DRY )) || [[ -e "$1" ]] || die "step $STEP needs $1 ($2)"; }
 
 step_1() {
     die "the robot model is part of the repository, but $ROBOT is missing; see assets/README.md"
+}
+
+grids() {  # every object's distance grid (20 MB each), for step 2 and the labels of step 11; training does not read them
+    [[ ! -d "$WORK/grids" ]] || return 0
+    everywhere "$1" --per-node 1 -- scripts/kestrel/targets/basic/build_sdf.py "$OBJECTS" "$WORK/grids.partial"
+    move "$WORK/grids.partial" "$WORK/grids"
 }
 
 step_2() {
@@ -185,12 +204,10 @@ step_2() {
         fi
         move "$OBJECTS.partial" "$OBJECTS"
     fi
-    clean "$WORK/grids" "$OBJECTS/sdf"
-    py 02_grids scripts/kestrel/targets/basic/build_sdf.py "$OBJECTS" "$WORK/grids" --workers "$CPUS"
+    grids 02_grids
     py 02_table scripts/kestrel/task/build_object_sdf.py --source "$WORK/grids/pack/out/sdf" \
-        --output "$WORK/grids/object_sdf_1p5mm.npz"
-    move "$WORK/grids/sdf" "$OBJECTS/sdf"
-    publish "$WORK/grids/object_sdf_1p5mm.npz" "$OBJECTS/object_sdf_1p5mm.npz"
+        --output "$WORK/object_sdf_1p5mm.npz"
+    publish "$WORK/object_sdf_1p5mm.npz" "$OBJECTS/object_sdf_1p5mm.npz"
 }
 
 step_3() {
@@ -224,6 +241,10 @@ step_4() {
         [[ -f "$WORK/source/meta.json" ]] || { clean "$WORK/source"; py 04_sizes scripts/kestrel/grasps/resize_grasps.py \
             "$GRASPS" "$WORK/source" --factors $SIZES; }
         GRASPS="$WORK/source"
+    elif [[ -f "$GRASPS/tested.csv" ]]; then  # these grasps passed this step before
+        publish "$GRASPS" "$WORK/grasps/dataset"
+        publish "$GRASPS/tested.csv" "$WORK/grasps/report.csv"
+        return
     fi
     gpu_py 04_export scripts/kestrel/grasps/export_dexonomy_inputs.py --shard "$GRASPS/shard_000.npz" \
         --assets "$OBJECTS" --output "$WORK/dexonomy/input"
@@ -251,19 +272,13 @@ step_5() {
     # shellcheck disable=SC2086  # one argument per size
     py 05_sizes scripts/kestrel/newton_producers/resize_rest_table.py "$earlier" "$WORK/rest_earlier.npz" --factors $SIZES
     earlier="$WORK/rest_earlier.npz"
-    # A card holds some 250 objects at a size.
-    local part parts count=$(( GPUS > 0 ? GPUS : 1 )) pids=() runs=()
-    parts=$( (( DRY )) && echo 1 || "$PYTHON" -c 'import sys, numpy as np
-print(-(-int(np.load(sys.argv[1])["train_scale"].sum()) // 250))' "$earlier")
-    for (( part = 0; part < parts; part++ )); do
-        run "05_rest_$part" env CUDA_VISIBLE_DEVICES="${DEVICES[$(( part % count ))]:-0}" "$PYTHON" \
-            scripts/kestrel/newton_producers/validate_rest_poses.py --rest-table "$earlier" --mass-root "$OBJECTS" \
-            --seeds "$seeds" --geometry "$OBJECTS/geometry" --part "$part" "$parts" --output "$WORK/rest_run_$part.npz" &
-        pids+=($!) runs+=("$WORK/rest_run_$part.npz")
-        (( (part + 1) % count && part + 1 < parts )) && continue
-        for pid in "${pids[@]}"; do wait "$pid" || die "step 5 failed, see $WORK/logs/05_rest_*.log"; done
-        pids=()
-    done
+    local part parts=1 runs=()
+    (( DRY )) || parts=$(pieces "$("$PYTHON" -c 'import sys, numpy as np; print(int(np.load(sys.argv[1])["train_scale"].sum()))' \
+        "$earlier")" 250)  # what a card holds
+    everywhere 05_rest --per-gpu 1 --pieces "$parts" --claims "$WORK/rest_claims" -- \
+        scripts/kestrel/newton_producers/validate_rest_poses.py --rest-table "$earlier" --mass-root "$OBJECTS" \
+        --seeds "$seeds" --geometry "$OBJECTS/geometry" --part "{piece}" "$parts" --output "$WORK/rest_run_{piece}.npz"
+    for (( part = 0; part < parts; part++ )); do runs+=("$WORK/rest_run_$part.npz"); done
     py 05_table scripts/kestrel/newton_producers/write_rest_table.py --earlier "$earlier" --run "${runs[@]}" \
         --output "$OBJECTS/rest_poses.npz"
 }
@@ -277,17 +292,17 @@ step_6() {
 
 step_7() {
     need_gpu
-    local objects=OBJECTS
-    (( DRY )) || objects=$("$PYTHON" -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["payload"]["objects"]))' \
-        "$REST_SET/target_set.json")
-    clean "$WORK/settled_controls.json"
+    local objects parts
+    objects=$(objects_of_set) parts=$(pieces "$(objects_of_set)" 250)  # what a card holds, with 32 worlds per object
+    clean "$WORK/settled_controls.json" "$WORK/settled"
     py 07_controls scripts/kestrel/capture_derive_controls.py --parameters scripts/kestrel/settled_pose_parameters.json \
         --output "$WORK/settled_controls.json"
-    # 32 worlds per object, as for the published table; a card holds some 250 objects.
-    gpu_py 07_settled scripts/kestrel/target_set.py derive --target-set "$REST_SET" --kind settled_pose_bank \
-        --dataset "$WORK/grasps/dataset" --controls "$WORK/settled_controls.json" --cache-root "$WORK/settled_cache" \
-        --work "$WORK/settled" --output "$TABLES/settled_poses.npz" --members-per-run 250 \
-        --num-envs "$( (( DRY )) && echo "32*$objects" || echo $((32 * objects)))"
+    local derive=(scripts/kestrel/target_set.py derive --target-set "$REST_SET" --kind settled_pose_bank
+                  --dataset "$WORK/grasps/dataset" --controls "$WORK/settled_controls.json" --cache-root "$WORK/settled_cache"
+                  --work "$WORK/settled" --output "$TABLES/settled_poses.npz" --num-envs $(( 32 * objects )))
+    everywhere 07_settled --per-gpu 1 --pieces "$parts" --claims "$WORK/settled_claims" -- \
+        "${derive[@]}" --part "{piece}" "$parts"
+    py 07_table "${derive[@]}"
 }
 
 step_8() {
@@ -299,10 +314,7 @@ step_8() {
 
 step_9() {
     need_gpu
-    (( DRY )) || command -v jq >/dev/null || die "step 9 needs the program jq"
-    local list; list="$(IFS=,; echo "${DEVICES[*]:-0}")"
-    run 09_starts env RUN="$WORK/arm_starts" SET="$REST_SET" PY="$PYTHON" \
-        bash scripts/kestrel/task/regen/regen.sh local "$list" "$(( GPUS > 0 && CPUS > GPUS ? CPUS / GPUS : 1 ))"
+    run 09_starts env RUN="$WORK/arm_starts" SET="$REST_SET" PY="$PYTHON" bash scripts/kestrel/task/regen/regen.sh
     for table in arm_start_columns arm_grasp_height_columns; do
         publish "$WORK/arm_starts/tables/$table.npz.header.json" "$TABLES/$table.npz.header.json"
         publish "$WORK/arm_starts/tables/$table.npz" "$TABLES/$table.npz"
@@ -311,23 +323,28 @@ step_9() {
 
 step_10() {
     local tip="$TABLES/hand_tip_way_table.npz"
-    [[ -f "$tip" ]] || py 10_way scripts/kestrel/task/way/way_tables.py build --grasp-set "$GRASP_SET" \
-        --procs "$CPUS" --tip "$tip"
+    if [[ ! -f "$tip" ]]; then
+        local way=(scripts/kestrel/task/way/way_tables.py build --grasp-set "$GRASP_SET" --parts "$WORK/way" --tip "$tip")
+        everywhere 10_parts --per-node 1 -- "${way[@]}" --only-parts
+        py 10_way "${way[@]}"
+        clean "$WORK/way"
+    fi
     py 10_bind scripts/kestrel/task/way/way_tables.py bind --rest-set "$REST_SET" --tip "$tip"
 }
 
 detour() {  # detour LOG OPTIONS...: labels, or labels and field
     local log="$1"; shift
-    run "$log" env CUDA_VISIBLE_DEVICES="$(IFS=,; echo "${DEVICES[*]:-0}")" train/detour/run.sh --pack "$WORK/pack" \
+    run "$log" train/detour/run.sh --pack "$WORK/pack" \
         --assets "$OBJECTS" --rest-targets "$REST_SET" --shape-table "$SHAPE/shape_orientations.pt" --work "$WORK/detour" "$@"
 }
 
 step_11() {
     need_gpu
     if [[ ! -d "$WORK/pack" ]]; then
+        grids 11_grids
         clean "$WORK/pack.partial"
         py 11_pack scripts/kestrel/targets/basic/build_rope_pack.py "$WORK/grasps/dataset" "$WORK/pack.partial" \
-            "$OBJECTS/sdf"
+            --assets "$OBJECTS" --grids "$WORK/grids/sdf"
         move "$WORK/pack.partial" "$WORK/pack"
     fi
     detour 11_labels --labels-only
@@ -342,19 +359,16 @@ step_12() {
 step_13() {
     need_gpu
     local out="$WORK/near_starts" program=scripts/kestrel/newton_producers/near_start_rows.py
-    local rank pids=() parts=() count=$(( GPUS > 0 ? GPUS : 1 ))
+    local part parts files=()
+    parts=$(pieces "$(objects_of_set)" 1000)
     clean "$out"
     (( DRY )) || mkdir -p "$out"
     py 13_blank "$program" blank --target-set "$REST_SET" --arm-starts "$TABLES/arm_start_columns.npz" --out "$out/blank.npz"
-    for (( rank = 0; rank < count; rank++ )); do
-        run "13_rank_$rank" env CUDA_VISIBLE_DEVICES="${DEVICES[$rank]:-0}" "$PYTHON" "$program" classify --rank "$rank" \
-            --world-size "$count" --out "$out" -- --target-set "$REST_SET" --num_envs "$ENVS" --seed 42 --device cuda:0 \
-            "env.events.reset_scene.params.near_start_row_table_path=\"$out/blank.npz\"" &
-        pids+=($!)
-    done
-    for rank in "${!pids[@]}"; do wait "${pids[$rank]}" || die "step 13 failed, see $WORK/logs/13_rank_$rank.log"; done
-    for (( rank = 0; rank < count; rank++ )); do parts+=("$out/rank_$rank.npz"); done
-    py 13_merge "$program" merge --out "$out/near_start_rows.npz" "${parts[@]}"
+    everywhere 13_rows --per-gpu 1 --pieces "$parts" --claims "$out" -- "$program" classify --rank "{piece}" \
+        --world-size "$parts" --out "$out" -- --target-set "$REST_SET" --num_envs "$ENVS" --seed 42 --device cuda:0 \
+        "env.events.reset_scene.params.near_start_row_table_path=\"$out/blank.npz\""
+    for (( part = 0; part < parts; part++ )); do files+=("$out/rank_$part.npz"); done
+    py 13_merge "$program" merge --out "$out/near_start_rows.npz" "${files[@]}"
     publish "$out/near_start_rows.npz" "$TABLES/near_start_rows.npz"
 }
 
@@ -364,22 +378,40 @@ step_14() {
     (( DRY )) || touch "$WORK/checked"
 }
 
-for STEP in $(seq "$FROM" "$TO"); do
-    if is_done "$STEP"; then
-        (( DRY )) || echo "step $STEP, ${TITLE[$STEP]}: already done"
-        continue
-    fi
+do_step() {  # do_step N: a step that is to be done
+    STEP=$1
     if (( ! DRY )); then
+        local other
         for other in ${NEEDS[$STEP]}; do
             is_done "$other" || die "step $STEP needs the result of step $other (${TITLE[$other]})"
         done
     fi
     echo "step $STEP, ${TITLE[$STEP]} (usual time: ${TIME[$STEP]})"
-    started=$SECONDS
+    local started=$SECONDS
     "step_$STEP"
-    (( DRY )) && continue
+    (( DRY )) && return 0
     is_done "$STEP" || die "step $STEP ended without its result, $(result "$STEP")"
     echo "$(date '+%F %T') step $STEP done in $((SECONDS - started)) s: $(result "$STEP")" | tee -a "$WORK/status.log"
+}
+large_gpu() {  # room for the physics of step 9 (21 GB) and the field training of step 12 on one GPU
+    local memory; memory=$(nvidia-smi -i "${DEVICES[0]}" --query-gpu=memory.total --format=csv,noheader,nounits) || return 1
+    (( memory > 60000 ))
+}
+
+for step in 1 2 3 4 5 6 7 8 10 11 9 12 13 14; do  # the longest, 9, is late: 12 needs one GPU and may run beside it
+    (( FROM <= step && step <= TO )) || continue
+    if is_done "$step"; then
+        (( DRY )) || echo "step $step, ${TITLE[$step]}: already done"
+    elif (( step == 9 && TO >= 12 && ! DRY )) && ! is_done 12 && large_gpu; then
+        do_step 9 & starts=$!
+        do_step 12 & field=$!
+        status=0
+        wait $starts || status=$?
+        wait $field || status=$?
+        (( status == 0 )) || exit $status
+    else
+        do_step "$step"
+    fi
 done
 if (( TO == 14 && ! DRY )); then
     echo "Start the training with: train/launch.sh --name first --updates 70000 -- --target-set ${NAME}_restmodes"

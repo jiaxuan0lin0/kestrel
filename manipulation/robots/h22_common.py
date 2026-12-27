@@ -102,3 +102,15 @@ __all__ = [
     "H22_JOINT_NAMES",
     "H22_PALM_BODY_NAME",
 ]
+
+# The virtual joints of a palm that moves freely (three prismatic, three serial revolute): the classes of the task's
+# core for a hand without an arm (core/control/actions.py, core/mdp/reset.py) and their tests name them.
+FLOATING_BASE_JOINT_NAMES: tuple[str, ...] = (
+    "right_x_joint",
+    "right_y_joint",
+    "right_z_joint",
+    "right_roll_joint",
+    "right_pitch_joint",
+    "right_yaw_joint",
+)
+FLOATING_ALL_JOINT_NAMES: tuple[str, ...] = FLOATING_BASE_JOINT_NAMES + H22_JOINT_NAMES

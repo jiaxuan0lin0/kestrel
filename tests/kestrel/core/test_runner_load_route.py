@@ -380,7 +380,7 @@ def test_constructor_keeps_snapshots_hooks_and_rng_draw_positions(monkeypatch):
         self.logger = SimpleNamespace()
     monkeypatch.setattr(OnPolicyRunner, '__init__', algorithm_init)
     # The model arguments of both roles (agent.<role>_mlp_head writes each role's head, heads.apply_mlp_heads).
-    cfg = {'num_steps_per_env': 2, 'actor': {}, 'critic': {}}
+    cfg = {'num_steps_per_env': 2, 'target_metrics_interval': 1, 'actor': {}, 'critic': {}}
     torch.manual_seed(41)
     expected = [torch.rand(3), torch.rand(3)]
     torch.manual_seed(41)
@@ -478,14 +478,13 @@ def _saved_contract_context_input(tmp_path, source='deterministic'):
 def test_saved_contract_context_is_readonly_isolated_and_available_to_both_hooks(tmp_path, monkeypatch, source):
     runner, calls, path = _saved_contract_context_input(tmp_path, source)
     retained, reads = [], []
-    # StageRunner.load reads the model file once, hashed through the same descriptor (store.load_hashed).
-    original_read = store.load_hashed
+    original_read = store.read
     def read(*args, **kwargs):
         assert runner._loading_contract is None
-        loaded, digest = original_read(*args, **kwargs)
+        loaded, header = original_read(*args, **kwargs)
         reads.append((loaded, SimpleNamespace(contract=loaded['infos'][INFOS_KEY]['contract'])))
-        return loaded, digest
-    monkeypatch.setattr(store, 'load_hashed', read)
+        return loaded, header
+    monkeypatch.setattr(store, 'read', read)
     def validate(state, amendments):
         context = runner._loading_contract
         retained.append(context)
@@ -551,13 +550,13 @@ def test_saved_contract_context_clears_on_every_hook_failure(tmp_path, failure):
 def test_repeated_plain_loads_never_reuse_a_saved_contract_context(tmp_path, monkeypatch):
     runner, _calls = make_runner()
     observed, reads = [], []
-    original_read = store.load_hashed
+    original_read = store.read
     def read(*args, **kwargs):
         assert runner._loading_contract is None
         assert runner._amendment_details == {}
         reads.append(args[0])
         return original_read(*args, **kwargs)
-    monkeypatch.setattr(store, 'load_hashed', read)
+    monkeypatch.setattr(store, 'read', read)
     def validate(state, amendments):
         observed.append(runner._loading_contract['training']['revision'])
         StageRunner.validate_state(runner, state, amendments)

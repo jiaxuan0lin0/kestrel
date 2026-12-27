@@ -4,8 +4,8 @@ state: every episode climbs the in-episode ladder, ladder.py)."""
 from __future__ import annotations
 import copy
 import json
+import threading
 from collections.abc import Mapping
-from dataclasses import asdict
 from pathlib import Path
 import torch
 from manipulation.tasks.kestrel.core.checkpoint import store
@@ -15,7 +15,6 @@ from manipulation.tasks.kestrel.core.task_state.tracker import (
 )
 from . import contract
 from .pool.runtime import ContinuationPool
-from .pool.state_codec import ERROR_COLUMNS
 from .guidance.best_progress import ResetSlackLog, best_progress_of
 from .course.ladder import LadderEpisodeLog
 from .course.lift import LiftEventLog
@@ -28,17 +27,6 @@ def _say(message):
         print(message)
     except Exception:
         pass
-
-
-def _file_identity(path):
-    """(inode, mtime) of the file at ``path``, None without one: whether a write made a new file visible there."""
-    import os
-
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return stat.st_ino, stat.st_mtime_ns
 
 
 LSTM_DECAY_PATH = "training.recurrent_ppo.lstm_weight_decay"
@@ -210,11 +198,10 @@ def _require_lstm_cap_size_alone(saved, live) -> None:
 
 
 class KestrelRunner(StageRunner):
-    """The model file holds the run's shared sections (the weights, the SAPG state, the advantage scale)
-    and, in place of the target sampler's state, the reference to every rank's checkpoint shard (rank_local.py): each
-    rank's own targets' sampler and pool sections, its generator states and the reference to its rows file of that
-    save point live in its shard - one process writes the same with world size 1. With object_placement "replicated" the
-    model file holds the one shared sampler's state next to that reference, and a resume may use any number of ranks."""
+    """The model file holds the run's shared sections (the weights, the SAPG state, the advantage scale). Each rank's
+    own targets' sampler and pool sections and its generator states live in its shard (rank_local.py), its pool's rows in
+    a file of their own; one process writes the same with world size 1. With object_placement "replicated" the model file
+    also holds the one shared sampler's state, and a resume may use any number of ranks."""
     STAGE_ID = "kestrel"
     TASK_LOGGER = True
     STATE_SECTIONS = ("advantage_scale",)
@@ -241,17 +228,10 @@ class KestrelRunner(StageRunner):
                          "bounds_loss": _bounds_loss_changed, "rank_layout": _rank_layout_fresh,
                          "arm_speed": _arm_speed_changed, "lstm_cap_size": _lstm_cap_size_changed,
                          "start_pool": _start_pool_unified, "closed_gate_loss": _closed_gate_loss_changed}
-    # The shard references of the current save point (iteration, every rank's {rank, file, sha256}); rank 0 writes them
-    # into the model file.
-    _shard_refs = None
-    # The (model file, iteration) the last save point published (save() of it does nothing more) and this rank's (rows
-    # file, iteration) of it (removed once a later model file of its directory is published: the latest one is kept).
+    # The (model file, iteration) last written: OnPolicyRunner's final save() repeats the last save point's.
     _published = None
-    _own_rows = None
-    # This rank's files of the save point being written (shard, rows), reclaimed if it fails.
-    _attempt = None
-    # The loaded shard's rows reference iteration (the adopted rows file's, _loaded_rows_to_adopt).
-    _loading_rows_iteration = None
+    # The thread that writes this rank's pool rows of the last save point.
+    _rows_writer = None
     # The seed whose generator streams a resumed run continues (the loaded shard's): later shards record it.
     _rng_origin_seed = None
     # A load refused or failed after it began installing: the runner takes no further save, load or training.
@@ -436,7 +416,13 @@ class KestrelRunner(StageRunner):
 
     def learn(self, num_learning_iterations, init_at_random_ep_len=False):
         self._require_usable()
-        return super().learn(num_learning_iterations, init_at_random_ep_len)
+        try:
+            super().learn(num_learning_iterations, init_at_random_ep_len)
+        finally:
+            self._finish_rows()
+        failure = self.take_pending_failure()
+        if failure is not None:
+            raise failure
 
     def _require_usable(self):
         if self._refused_load is not None:
@@ -473,100 +459,92 @@ class KestrelRunner(StageRunner):
         return sampler, pool
 
     def _write_shard(self, model_path, iteration):
-        """This rank's checkpoint shard and rows file of the save point of ``model_path`` and ``iteration``
-        (rank_local.py; both named for this save point, in rank_shards/ next to the model file): the rows first (with
-        this save point's token and iteration), then the shard - rank, world size, the object sharding, the paddings,
-        the local target and grasp ids, the sampler (None for a shared one: the model file has it) and pool sections,
-        the generator states with their origin seed and the rows file's reference. ``_attempt`` keeps the files written
-        (reclaimed if the save point fails). Returns (the shard's name relative to the model's directory, its sha256,
-        the rows, the rows file, the save point's token as its status word)."""
-        import secrets
-
-        from .course.rank_local import SHARD_SCHEMA, SHARD_VERSION, rng_state, rows_path, shard_path, token_word
+        """This rank's shard of the checkpoint (rank_local.shard_path): the sampler (None for a shared one: the model
+        file has it) and pool sections and the generator states with their origin seed."""
+        from .course.rank_local import SHARD_SCHEMA, SHARD_VERSION, rng_state, shard_path
 
         rank, world_size = self._rank()
-        if int(iteration) != int(self.current_learning_iteration):
-            raise RuntimeError(f"A save point of iteration {iteration} on a runner at iteration "
-                               f"{self.current_learning_iteration}")
-        # A token whose names no file holds yet (64 random bits: a collision is only ever a retry's): the attempt's
-        # files are this save point's alone, so reclaiming them never touches another model's.
-        while True:
-            token = secrets.token_hex(8)
-            rows_file = rows_path(model_path, iteration, token, rank)
-            path = shard_path(model_path, iteration, token, rank, world_size)
-            if not rows_file.exists() and not path.exists():
-                break
-        pool = self._continuation_pool
-        rows_content = dict(pool.rows_state(), iteration=int(iteration), token=token, rank=rank, world_size=world_size)
-        self._attempt = (rows_file, path)
-        rows_file.parent.mkdir(parents=True, exist_ok=True)
-        rows_sha = store.write(rows_content, rows_file)
-        section = pool.state_dict()
-        directory = Path(model_path).parent
-        # The rows file this save point retires once published (_retire_rows: this rank's previous one in this
-        # directory, of an earlier iteration): the evidence an older checkpoint's empty resume needs (superseded).
-        previous = self._own_rows
-        supersedes = (previous[0].relative_to(directory).as_posix()
-                      if previous is not None and previous[0].parent == rows_file.parent and previous[1] < int(iteration)
-                      else None)
+        path = shard_path(model_path, iteration, rank, world_size)
+        path.parent.mkdir(parents=True, exist_ok=True)
         # The generator states' origin: the configured (per-rank) seed of the run that started the stream, kept across
         # resumes (a resumed run restores the stream, whatever seed it was configured with).
         seed = self._rng_origin_seed if self._rng_origin_seed is not None else int(
             getattr(self._task_env.cfg, "seed", 0) or 0)
-        shard = dict(schema=SHARD_SCHEMA, version=SHARD_VERSION, rank=rank, world_size=world_size,
-                     iteration=int(iteration), object_shards=[list(shard) for shard in self._task_env.cfg.object_shards],
-                     max_local_targets=int(self.rank_layout["max_local_targets"]),
-                     max_local_grasps=int(self.rank_layout["max_local_grasps"]),
-                     target_ids=list(self._reset_sampler._selected_target_ids),
-                     grasp_ids=list(self._reset_sampler._target_sampler.grasp_ids),
-                     target_sampler=None if self.shared_targets else self._reset_sampler.state_dict(),
-                     continuation_pool=section,
-                     rows=dict(file=rows_file.relative_to(directory).as_posix(), sha256=rows_sha,
-                               iteration=int(iteration), token=token, count=section["rows"]["count"]),
-                     supersedes=supersedes, seed=seed, rng=rng_state(self.device))
-        sha256 = store.write(shard, path)
-        return path.relative_to(directory).as_posix(), sha256, section["rows"]["count"], rows_file, token_word(token)
+        store.write(dict(schema=SHARD_SCHEMA, version=SHARD_VERSION,
+                         target_sampler=None if self.shared_targets else self._reset_sampler.state_dict(),
+                         continuation_pool=self._continuation_pool.state_dict(), seed=seed, rng=rng_state(self.device)),
+                    path)
 
-    def _reclaim_attempt(self):
-        """The save point failed on some rank: this rank's files of it (its shard and rows file, if written) go - no
-        model names them. A removal failure is only reported (cleanup)."""
-        attempt, self._attempt = self._attempt, None
-        for path in attempt or ():
+    def _store_rows(self, model_path, iteration):
+        """This rank's pool rows of the save point: copied from the GPU here, compressed and written by a thread beside
+        the training (without Python's lock). The rank's older rows files of the folder go when the new one is complete.
+        A failed write raises at the next fail-together point (record_failure)."""
+        from .course.rank_local import rows_files, rows_path
+
+        self._finish_rows()
+        rank = self._rank()[0]
+        path = rows_path(model_path, iteration, rank)
+        rows = self._continuation_pool.pool.state_dict()
+
+        def write():
             try:
-                Path(path).unlink(missing_ok=True)
-            except OSError as error:
-                _say(f"[WARN] Could not remove {path} of a failed save point: {error}")
+                store.write_arrays(rows, path)
+                for update, older in rows_files(model_path, rank).items():
+                    if update < iteration:
+                        older.unlink()
+            except Exception as error:
+                self.record_failure(error)
+            finally:
+                rows.clear()
 
-    def _retire_rows(self, rows_file, iteration):
-        """The model file of the save point (``iteration``) whose rows file is ``rows_file`` is published: this rank's
-        rows file of its previous save point in the SAME directory and of an EARLIER iteration (the rows of a now
-        superseded checkpoint; the new shard names it, rank_local.superseded) goes. A rows file of another directory, or
-        of the same iteration (another file name of that iteration's model), stays. A removal failure is only reported
-        (cleanup: the published checkpoint stands, and no rank may raise alone after the save point's agreement)."""
-        self._attempt = None
-        previous, self._own_rows = self._own_rows, (Path(rows_file), int(iteration))
-        if (previous is None or previous[0] == self._own_rows[0] or previous[0].parent != self._own_rows[0].parent
-                or previous[1] >= int(iteration)):
+        self._rows_writer = threading.Thread(target=write, name="pool-rows")
+        self._rows_writer.start()
+
+    def _finish_rows(self):
+        """Wait until the rows of the last save point are written."""
+        writer, self._rows_writer = self._rows_writer, None
+        if writer is not None:
+            writer.join()
+
+    def _retire_checkpoints(self, iteration):
+        """Rank 0, when the checkpoint of a multiple of agent.keep_interval is written: the run's earlier checkpoints
+        go, except those of a multiple, also those up to the resumed update in the folders of the same run name that it
+        continues. The rows files of the present folder are their writers' (_store_rows). A removal failure is only
+        reported."""
+        from .course.rank_local import SHARD_DIRECTORY
+
+        keep = int(self.cfg["keep_interval"])
+        if int(iteration) % keep:
             return
+        present = Path(self.logger.log_dir).resolve()
+        folders = [(present, int(iteration), "it")]
+        for event in reversed(self._provenance):
+            if event["event"] == "resumed":
+                source = Path(event["source"]["path"]).resolve().parent
+                if source.parent != present.parent:
+                    break
+                if source != present:
+                    folders.append((source, int(event["iteration"]) + 1, "*it"))
         try:
-            previous[0].unlink(missing_ok=True)
+            for folder, end, prefix in folders:
+                for model in folder.glob("model_*.pt"):
+                    update = model.stem.removeprefix("model_")
+                    if update.isdigit() and int(update) < end and (int(update) % keep or int(update) == 0):
+                        model.unlink()
+                        for part in (folder / SHARD_DIRECTORY).glob(f"{prefix}{update}.rank*"):
+                            part.unlink()
         except OSError as error:
-            _say(f"[WARN] Could not remove the superseded rows file {previous[0]}: {error}")
+            _say(f"[WARN] Could not remove an earlier checkpoint: {error}")
 
     def save_point(self, iteration):
         """The save point (several ranks; at OnPolicyRunner's save iterations on every rank, rank_local.py): every rank
-        writes its own shard and rows file under a guard, then one fixed all_gather of int64[8] per rank = [failed,
-        iteration, rows, the save point's token, the shard's sha256 in 4 words] - a failure on any rank, or ranks at
-        different iterations, raise on every rank together (each reclaiming its files of the attempt); rank 0 then names
-        every rank's shard from its token and writes the model file (atomically; it names every shard and its digest)
-        under a guard, and one broadcast of its outcome follows: every rank raises together if it failed (reclaiming its
-        files), else retires its previous save point's rows file. The model file is then published: rank 0 hands it to
-        the logger (an upload failure is only reported), and its save() of the same path does nothing more."""
+        writes its shard under a guard, then one fixed all_gather of int64[2] per rank = [failed, iteration]; rank 0
+        writes the model file under a guard and one broadcast of its outcome follows. A failure anywhere raises on every
+        rank together. Then every rank hands its pool rows to its writer (_store_rows)."""
         import os
 
         from manipulation.tasks.kestrel.core.rl.guarded_collectives import control, describe
-        from .course.rank_local import (PUBLISH_STATUS_WORDS, SHARD_STATUS_WORDS, digest_words, sha256_of_words,
-                                        shard_path, word_token)
+        from .course.rank_local import PUBLISH_STATUS_WORDS, SHARD_STATUS_WORDS
 
         self._require_usable()
         rank, world_size = self._rank()
@@ -577,108 +555,66 @@ class KestrelRunner(StageRunner):
         every = words.reserve("shard_statuses", (world_size, SHARD_STATUS_WORDS))
         published = words.reserve("publish_status", (PUBLISH_STATUS_WORDS,))
         host = self._shard_host_word
-        error, rows_file = None, None
+        error = None
         try:
-            _, sha256, count, rows_file, token = self._write_shard(model_path, iteration)
-            for slot, value in enumerate((0, int(iteration), count, token, *digest_words(sha256))):
-                host[slot] = value
+            self._write_shard(model_path, iteration)
         except Exception as caught:
             error = caught
-            host.zero_()
-            host[0] = 1
-        pending = self.take_pending_failure()
-        if pending is not None and error is None:
-            error = pending
-            host[0] = 1
+        error = error or self.take_pending_failure()
+        host[0], host[1] = int(error is not None), int(iteration)
         mine.copy_(host)
         torch.distributed.all_gather(list(every.unbind(0)), mine)
         statuses = every.tolist()
         failed = [r for r, row in enumerate(statuses) if row[0]]
-        if failed or len({row[1] for row in statuses}) != 1:
-            self._reclaim_attempt()
-            if failed:
-                raise RuntimeError(f"The checkpoint {model_path} failed on rank(s) {failed}"
-                                   + (f": {describe(error)}" if error is not None else ""))
+        if failed:
+            raise RuntimeError(f"The checkpoint {model_path} failed on rank(s) {failed}"
+                               + (f": {describe(error)}" if error is not None else "")) from error
+        if len({row[1] for row in statuses}) != 1:
             raise RuntimeError(f"The ranks reached their save points at different iterations "
                                f"{[row[1] for row in statuses]} (this rank: {iteration})")
         publish = self._publish_host_word
         publish.zero_()
         if rank == 0:
-            before = _file_identity(model_path)
             try:
-                directory = Path(model_path).parent
-                self._shard_refs = (int(iteration), [
-                    dict(rank=r, rows=int(row[2]), sha256=sha256_of_words(row[4:]),
-                         file=shard_path(model_path, iteration, word_token(row[3]), r, world_size)
-                         .relative_to(directory).as_posix())
-                    for r, row in enumerate(statuses)])
                 self._write_model(model_path)
             except Exception as caught:
                 error = caught
-                # 1: no new model file is visible (its shards and rows are reclaimed); 2: the new model file is visible
-                # but its write failed after the rename (its durability is unknown: every file it names stays).
-                publish[0] = 2 if _file_identity(model_path) not in (None, before) else 1
+                publish[0] = 1
         published.copy_(publish)
         torch.distributed.broadcast(published, src=0)
-        outcome = int(published.tolist()[0])
-        if outcome:
-            if outcome == 1:
-                self._reclaim_attempt()
-            raise RuntimeError(f"The model file {model_path} could not be published by rank 0"
-                               + (" (it is visible, its files are kept)" if outcome == 2 else "")
-                               + (f": {describe(error)}" if error is not None else ""))
+        if int(published.tolist()[0]):
+            raise RuntimeError(f"The model file {model_path} could not be written by rank 0"
+                               + (f": {describe(error)}" if error is not None else "")) from error
         self._published = (model_path, int(iteration))
-        self._retire_rows(rows_file, iteration)
+        self._store_rows(model_path, int(iteration))
         if rank == 0:
+            self._retire_checkpoints(iteration)
             try:
                 self.logger.save_model(model_path, int(iteration))
             except Exception as caught:
-                _say(f"[WARN] The published model file {model_path} could not be handed to the logger: "
-                      f"{describe(caught)}")
+                _say(f"[WARN] The model file {model_path} could not be handed to the logger: {describe(caught)}")
 
     def save(self, path, infos=None):
-        """Rank 0 (several ranks): nothing - the save point published this model file on every rank's behalf
-        (save_point); any other path is refused (recorded, raised on every rank at the next fail-together point). One
-        process: its shard and rows file, then the model file, then its previous rows file retired. A path already
-        published (OnPolicyRunner's final save repeats the last save point's) is not written again."""
+        """Several ranks: nothing, the save point wrote the checkpoint (save_point). One process: its shard, the model
+        file and its pool rows. A path just written (OnPolicyRunner's final save repeats the last save point's) is not
+        written again."""
         self._require_usable()
-        if self._published == (path, int(self.current_learning_iteration)):
-            return
-        if self.is_distributed:
-            if self.gpu_global_rank != 0:
-                return
-            self.record_failure(RuntimeError(f"A multi-rank Kestrel checkpoint is written at its save point on "
-                                             f"every rank (save_point); {path} was not"))
-            return
         iteration = int(self.current_learning_iteration)
-        before = _file_identity(path)
-        try:
-            name, sha256, count, rows_file, _ = self._write_shard(path, iteration)
-            self._shard_refs = (iteration, [dict(rank=0, file=name, rows=count, sha256=sha256)])
-            self._write_model(path, infos)
-        except BaseException:
-            if _file_identity(path) in (None, before):
-                self._reclaim_attempt()
-            raise
+        if self.is_distributed or self._published == (path, iteration):
+            return
+        self._write_shard(path, iteration)
+        self._write_model(path, infos)
         self._published = (path, iteration)
-        self._retire_rows(rows_file, iteration)
-        self.logger.save_model(path, self.current_learning_iteration)
+        self._store_rows(path, iteration)
+        self._retire_checkpoints(iteration)
+        self.logger.save_model(path, iteration)
 
     def state_dict(self):
         """The model file's state: the shared sections, the advantage scale and - in the target sampler's place - the
-        reference to every rank's shard of this checkpoint (the save point's names and digests), with the state of a
-        shared sampler."""
+        number of ranks whose shards belong to it, with the state of a shared sampler."""
         state = super().state_dict()
-        if self._shard_refs is None:
-            raise RuntimeError("A Kestrel checkpoint's state names its rank shards: write them first "
-                               "(save_point / save)")
-        iteration, shards = self._shard_refs
-        layout = self.rank_layout
         shared = {"state": state["target_sampler"]} if self.shared_targets else {}
-        state.update(target_sampler=dict(schema=self._sampler_schema(), world_size=self._rank()[1],
-                                         max_local_targets=int(layout["max_local_targets"]),
-                                         max_local_grasps=int(layout["max_local_grasps"]), iteration=iteration,
-                                         shards=copy.deepcopy(shards), **shared))
+        state.update(target_sampler=dict(schema=self._sampler_schema(), world_size=self._rank()[1], **shared))
         if self._advantage_scale is not None:
             state.update(advantage_scale=self._advantage_scale.state_dict())
         return state
@@ -686,30 +622,10 @@ class KestrelRunner(StageRunner):
     def _sampler_schema(self) -> str:
         return SHARED_SAMPLER_SCHEMA if self.shared_targets else RANK_SHARDS_SCHEMA
 
-    def _shards_reference(self, state):
-        """The model file's reference to its rank shards, checked against this run's placement, paddings and - unless
-        the sampler is shared - world size."""
-        reference, layout = state["target_sampler"], self.rank_layout
-        world_size = self._rank()[1]
-        saved = reference.get("world_size") if isinstance(reference, dict) else None
-        if (not isinstance(reference, dict) or reference.get("schema") != self._sampler_schema()
-                or type(saved) is not int or (saved != world_size and not self.shared_targets)
-                or reference.get("max_local_targets") != int(layout["max_local_targets"])
-                or reference.get("max_local_grasps") != int(layout["max_local_grasps"])
-                or not isinstance(reference.get("shards"), list) or len(reference["shards"]) != saved):
-            names = ("schema", "world_size", "max_local_targets", "max_local_grasps")
-            shown = reference if not isinstance(reference, dict) else {name: reference.get(name) for name in names}
-            raise ValueError(f"The checkpoint's rank shards {shown} are not this run's (world size {world_size}, "
-                             f"padding {layout['max_local_targets']})")
-        if reference.get("iteration") != self._loading_iteration:
-            raise ValueError(f"The checkpoint's rank shards are of iteration {reference.get('iteration')}, its model "
-                             f"of iteration {self._loading_iteration}")
-        return reference
-
     def _drops_shards(self, state) -> bool:
         """Whether this resume of a shared sampler runs on another number of ranks than the checkpoint: no shard is
         read."""
-        return self.shared_targets and self._shards_reference(state)["world_size"] != self._rank()[1]
+        return self.shared_targets and state["target_sampler"]["world_size"] != self._rank()[1]
 
     def _report_dropped_shards(self):
         """Rank 0: the resume on another number of ranks dropped the checkpoint's pool rows and generator states."""
@@ -719,45 +635,30 @@ class KestrelRunner(StageRunner):
             return
         environments = self._task_env.num_envs
         _say(f"[INFO] Resume on {world_size} rank(s) of a checkpoint of {dropped['world_size']} rank(s): the shared "
-             f"target sampler continues; {sum(int(entry['rows']) for entry in dropped['shards'])} continuation-pool "
-             f"rows are dropped (their files stay in the checkpoint's directory) and the pool refills; the generators "
-             f"start new streams; {environments * world_size} environments in total ({environments} per rank): a PPO "
-             f"update's batch changes with the rank count.")
+             f"target sampler continues; the continuation pool starts empty and refills; the generators start "
+             f"new streams; {environments * world_size} environments in total ({environments} per rank): a PPO update's "
+             f"batch changes with the rank count.")
 
     def load(self, path, load_cfg=None, strict=True, map_location=None):
-        """Resume ``path``: every rank reads the model file and its own shard (its digest checked against the model's
-        entry for the rank; rank, world size, object sharding and padding against the run's), installs them, then
-        (several ranks) one fixed status exchange - any failure or disagreement raises on every rank and the runner
-        takes nothing further (_refused_load). A shared sampler's checkpoint of another number of ranks: the model file
-        alone (_drops_shards)."""
+        """Resume ``path``: every rank reads the model file, its own shard and its newest pool rows, then (several
+        ranks) one fixed status exchange: a failure on any rank raises on every rank and the runner takes nothing
+        further (_refused_load). A shared sampler's checkpoint of another number of ranks: the model file alone
+        (_drops_shards)."""
         self._require_usable()
-        self._model_path, self._shard, self._loaded_rows, self._restored_rows = Path(path), None, None, 0
-        # No rows until a shard's are read (_shard_rows); a fresh rank layout (the rank_layout amendment) reads none.
-        self._rows_disposition, self._dropped_shards = 0, None
+        self._model_path, self._shard, self._restored_rows, self._dropped_shards = Path(path), None, None, None
         if not self.is_distributed:
             try:
                 result = super().load(path, load_cfg, strict, map_location)
-                adopted = self._loaded_rows_to_adopt()
             finally:
                 self._shard = None
-            self._own_rows = adopted
-            self._report_restored_rows()
+            self._report_restored_rows([self._restored_rows or 0])
             self._report_dropped_shards()
             return result
-        from manipulation.tasks.kestrel.core.rl.distributed_state import LOAD_STATUS_WORDS
-        from .course.rank_local import digest_words
-
         status = self._distributed_state.load_status
         error, result = None, None
         try:
             result = super().load(path, load_cfg, strict, map_location)
-            adopted = self._loaded_rows_to_adopt()
-            # The model file's digest from the one descriptor it was read through (StageRunner.load).
-            words = [0, int(self.current_learning_iteration), *digest_words(self._loaded_sha256),
-                     int(self._rows_disposition)]
-            words += [0] * (LOAD_STATUS_WORDS - len(words))
-            for slot, word in enumerate(words):
-                status[slot] = word
+            status[0], status[1] = 0, self._restored_rows or 0
         except Exception as caught:
             error = caught
             status.zero_()
@@ -770,130 +671,44 @@ class KestrelRunner(StageRunner):
                 raise error
             if failed:
                 raise RuntimeError(f"Checkpoint load failed on rank(s) {failed} (this rank loaded {path}).")
-            if any(row[:5] != statuses[0][:5] for row in statuses):
-                raise RuntimeError(f"The ranks loaded different checkpoints: status words per rank {statuses}.")
-            # The rows: every rank restored its own (1) or had none (0), or every rank with rows fell back to the empty
-            # pool (2, an older checkpoint: the latest-only files hold a later save's rows), or every rank dropped the
-            # shards of another rank count (3) - never a mix.
-            dispositions = {row[5] for row in statuses} - {0}
-            if len(dispositions) > 1:
-                raise RuntimeError(f"Some ranks restored their continuation-pool rows and others fell back to an empty "
-                                   f"pool (rows disposition per rank {[row[5] for row in statuses]}): refusing a mixed "
-                                   f"resume.")
             self._distributed_state.after_load()
         except Exception as refusal:
             from manipulation.tasks.kestrel.core.rl.guarded_collectives import describe
 
             self._refused_load = describe(refusal)
             raise
-        # After the agreement only assignments and a report: no rank raises alone.
-        self._own_rows = adopted
-        self._report_restored_rows()
+        # After the agreement only reports: no rank raises alone.
+        self._report_restored_rows([row[0] for row in statuses])
         self._report_dropped_shards()
         return result
 
-    def _loaded_rows_to_adopt(self):
-        """Inside the load's guard: a resume continuing in the checkpoint's own directory adopts the loaded rows file as
-        this rank's rows of the latest save point there (retired once the run publishes its next model file,
-        _retire_rows); None otherwise."""
-        rows, self._loaded_rows = self._loaded_rows, None
-        log_dir = getattr(self.logger, "log_dir", None)
-        same = log_dir is not None and rows is not None and Path(log_dir).resolve() == self._model_path.parent.resolve()
-        return (Path(rows), int(self._loading_rows_iteration)) if same else None
+    def _report_restored_rows(self, rows):
+        """Rank 0: how many pool rows each rank restored (``rows``)."""
+        if self._restored_rows is None or self._rank()[0] != 0:
+            return
+        empty = [rank for rank, count in enumerate(rows) if not count]
+        _say(f"[INFO] {sum(rows)} continuation-pool rows restored from {self._model_path.parent}"
+             + (f"; the pool of rank(s) {empty} starts empty." if empty else "."))
 
-    def _report_restored_rows(self):
-        if self._restored_rows:
-            _say(f"[INFO] Rank {self._rank()[0]}: {self._restored_rows} continuation-pool rows restored from the "
-                 f"checkpoint {self._model_path}.")
+    def _read_shard(self):
+        """This rank's shard of the checkpoint being loaded (read once per load)."""
+        if self._shard is None:
+            from .course.rank_local import shard_path
 
-    def _read_shard(self, state):
-        """This rank's shard of the checkpoint whose model state is ``state`` (read once per load): its digest must be
-        the model's entry for the rank; its rank, world size, object sharding, padding, iteration and local targets the
-        run's."""
-        if getattr(self, "_shard", None) is not None:
-            return self._shard
-        from .course.rank_local import SHARD_SCHEMA, SHARD_VERSION
+            path = shard_path(self._model_path, self._loading_iteration, *self._rank())
+            self._shard = torch.load(path, weights_only=True, map_location="cpu")
+        return self._shard
 
-        reference = self._shards_reference(state)
-        rank, world_size = self._rank()
-        layout = self.rank_layout
-        entry = reference["shards"][rank]
-        if entry.get("rank") != rank:
-            raise ValueError(f"The checkpoint's shard entry {rank} names rank {entry.get('rank')}")
-        content, sha256 = store.load_hashed(self._model_path.parent / entry["file"])
-        if sha256 != entry["sha256"]:
-            raise ValueError(f"The rank-{rank} shard {entry['file']} is not the checkpoint's (sha256 {sha256}, the model "
-                             f"names {entry['sha256']})")
-        cfg = self._task_env.cfg
-        if (not isinstance(content, dict) or content.get("schema") != SHARD_SCHEMA
-                or content.get("version") != SHARD_VERSION or content.get("rank") != rank
-                or content.get("world_size") != world_size or content.get("iteration") != reference.get("iteration")
-                or content.get("object_shards") != [list(shard) for shard in cfg.object_shards]
-                or content.get("max_local_targets") != int(layout["max_local_targets"])
-                or content.get("max_local_grasps") != int(layout["max_local_grasps"])
-                or content.get("target_ids") != list(self._reset_sampler._selected_target_ids)
-                or content.get("grasp_ids") != list(self._reset_sampler._target_sampler.grasp_ids)):
-            raise ValueError(f"The rank-{rank} shard {entry['file']} was written for another rank, world size, object "
-                             f"sharding, padding, iteration, target set or grasps than this run's")
-        # One save point's references agree with one another: the model's entry, the shard's rows reference and its
-        # pool section count the same rows; the rows reference is of the shard's iteration; both files carry the names
-        # their save point's (iteration, token, rank, world size) give them (rank_local.shard_path / rows_path).
-        from .course.rank_local import rows_path, shard_path
+    def _read_rows(self):
+        """This rank's newest stored pool rows at or before the update being loaded, None without one: an older
+        checkpoint of a folder (a rank keeps its newest rows only) resumes with an empty pool."""
+        from .course.rank_local import rows_files
 
-        import re
-
-        rows, section = content.get("rows"), content.get("continuation_pool")
-        directory = self._model_path.parent
-        if (not isinstance(rows, dict) or not isinstance(section, dict) or not isinstance(section.get("rows"), dict)
-                or type(rows.get("count")) is not int or rows.get("iteration") != content["iteration"]
-                or not isinstance(rows.get("token"), str) or re.fullmatch(r"[0-9a-f]{16}", rows["token"]) is None
-                or entry.get("rows") != rows["count"] or section["rows"].get("count") != rows["count"]
-                or entry["file"] != shard_path(self._model_path, content["iteration"], rows["token"], rank,
-                                               world_size).relative_to(directory).as_posix()
-                or rows.get("file") != rows_path(self._model_path, content["iteration"], rows["token"],
-                                                 rank).relative_to(directory).as_posix()):
-            raise ValueError(f"The rank-{rank} shard {entry['file']}'s references disagree (the model's row count "
-                             f"{entry.get('rows')}, the shard's rows reference or pool section, or their file names)")
-        self._shard = content
-        return content
-
-    def _shard_rows(self, shard):
-        """The pool rows the shard refers to (``_rows_disposition``: 1 rows restored, 2 the empty fallback, 0 no rows).
-        The shard names its save point's own rows file (rank_local.rows_path): when it is there its digest, iteration,
-        token, rank and world size must be the shard's and its rows the count the shard records (also none), else the
-        load fails. A rank keeps its latest published save point's rows only, so the file may be gone only when a later
-        published save point of this directory retired it - its shard names this rows file (rank_local.superseded):
-        that older checkpoint resumes with an EMPTY pool, and says so (plan C's rule); any other missing rows file with
-        rows fails the load."""
-        from .course.rank_local import superseded
-
-        reference = shard["rows"]
-        if getattr(self, "_rows", None) is None:
-            path = self._model_path.parent / reference["file"]
-            self._loading_rows_iteration = int(reference["iteration"])
-            rank, world_size = self._rank()
-            if path.exists():
-                content, sha256 = store.load_hashed(path)
-                if (sha256 != reference["sha256"] or content.get("iteration") != reference["iteration"]
-                        or content.get("token") != reference["token"] or content.get("rank") != rank
-                        or content.get("world_size") != world_size
-                        or not self._continuation_pool.validate_rows_state(shard["continuation_pool"], content)):
-                    raise ValueError(f"The rows file {path} is not the one the rank's shard names (sha256, iteration, "
-                                     f"token, rank, world size or rows)")
-                self._rows, self._loaded_rows = content, path
-                self._rows_disposition = 1 if reference["count"] else 0
-                self._restored_rows = int(reference["count"])
-            elif not reference["count"]:
-                self._rows, self._rows_disposition = False, 0
-            elif superseded(self._model_path, reference, rank, world_size):
-                _say(f"[WARN] The checkpoint's continuation-pool rows (iteration {reference['iteration']}, "
-                     f"{reference['count']} rows) are gone ({path}: a later checkpoint of this directory replaced them; "
-                     f"a rank keeps its latest checkpoint's rows only): the run resumes with an EMPTY continuation pool.")
-                self._rows, self._rows_disposition = False, 2
-            else:
-                raise FileNotFoundError(f"The rows file {path} of the checkpoint {self._model_path} is missing, and no "
-                                        f"later published checkpoint of its directory retired it")
-        return self._rows["pool"] if self._rows and reference["count"] else None
+        files = rows_files(self._model_path, self._rank()[0])
+        updates = [update for update in files if update <= self._loading_iteration]
+        rows = store.read_arrays(files[max(updates)]) if updates else None
+        self._restored_rows = 0 if rows is None else len(rows["uid"])
+        return rows
 
     def validate_state(self, state, amendments):
         if "lstm_norm_cap" in amendments:
@@ -919,64 +734,12 @@ class KestrelRunner(StageRunner):
             return
         unified = "start_pool" in amendments
         if self.shared_targets:
-            self._reset_sampler.validate_state_dict(self._shards_reference(state).get("state"),
+            self._reset_sampler.validate_state_dict(state["target_sampler"]["state"], sampler_from_version_3=unified)
+        elif not self._drops_shards(state):
+            self._reset_sampler.validate_state_dict(self._read_shard()["target_sampler"],
                                                     sampler_from_version_3=unified)
-        if self._drops_shards(state):
-            if self._advantage_scale is not None:
-                self._advantage_scale.validate_state_dict(state["advantage_scale"])
-            return
-        shard = self._read_shard(state)
-        if not self.shared_targets:
-            self._reset_sampler.validate_state_dict(shard["target_sampler"], sampler_from_version_3=unified)
-        saved = shard["continuation_pool"]
-        pool = self._continuation_pool
-        if (
-            not isinstance(saved, dict)
-            or saved.get("version") != pool.VERSION
-            or tuple(saved.get("target_ids", ())) != pool.target_ids
-        ):
-            raise ValueError("Incompatible continuation-pool checkpoint")
-        live_config, saved_config = asdict(pool.cfg), saved.get("config")
-        if unified and isinstance(saved_config, dict):
-            # The start_pool amendment: the original share may differ (0.7 -> 0.8), nothing else.
-            live_config, saved_config = ({key: value for key, value in config.items() if key != POOL_SHARE_KEY}
-                                         for config in (live_config, saved_config))
-        if saved_config != live_config:
-            raise ValueError("Continuation-pool configuration differs")
-        # The rows' donor_h count the saved layout's rows, their scores its palm metric (the stage contract records the
-        # layout too; the pool refuses another arm's rows by itself).
-        if saved.get("ladder") != pool.ladder_identity:
-            raise ValueError(f"Continuation-pool ladder layout differs: saved {saved.get('ladder')}, this run "
-                             f"{pool.ladder_identity}")
-        pool.state_codec.validate_state_dict(saved["simulator"])
         if self._advantage_scale is not None:
             self._advantage_scale.validate_state_dict(state["advantage_scale"])
-        # Checked where the rows file holds the rows (no device copy of the full pool).
-        self._rows = None
-        trial = self._shard_rows(shard)
-        if trial is not None:
-            count = len(trial["uid"])
-            shapes = {
-                "states": (count, pool.state_codec.width),
-                "errors": (count, len(ERROR_COLUMNS)),
-                "target": (count,),
-                "uid": (count,),
-                "fingerprint": (count, 2),
-                "recorded": (count,),
-                "score": (count,),
-                "donor_h": (count,),
-                "milestone": (count,),
-            }
-            if pool.pool.window_shape is not None:
-                shapes["window"] = (count, *pool.pool.window_shape)
-            for name, shape in shapes.items():
-                if tuple(trial[name].shape) != shape:
-                    raise ValueError(f"Continuation-pool {name} shape differs")
-        for name in ("serial", "updates"):
-            if type(saved[name]) is not int or saved[name] < 0:
-                raise ValueError("Invalid continuation-pool counter")
-        if saved["yield_total"].shape != pool._yield_total.shape:
-            raise ValueError("Continuation-pool yield shape differs")
 
     def resume_contract_skip(self):
         return ((LSTM_DECAY_PATH, LSTM_CAP_PATH) if "lstm_norm_cap" in self._amendments else ()) + (
@@ -1042,7 +805,7 @@ class KestrelRunner(StageRunner):
             if self._advantage_scale is not None:
                 self._advantage_scale.load_state_dict(state["advantage_scale"])
             return
-        shard = None if self._drops_shards(state) else self._read_shard(state)
+        shard = None if self._drops_shards(state) else self._read_shard()
         try:
             sampler = state["target_sampler"]["state"] if self.shared_targets else shard["target_sampler"]
             self._reset_sampler.load_state_dict(sampler, sampler_from_version_3="start_pool" in amendments)
@@ -1050,10 +813,9 @@ class KestrelRunner(StageRunner):
                 self._advantage_scale.load_state_dict(state["advantage_scale"])
             if shard is None:
                 self._dropped_shards = state["target_sampler"]
-                self._rows_disposition = 3
                 fresh_rng(getattr(self._task_env.cfg, "seed", 0) or 0, self._loading_iteration)
                 return
-            self._continuation_pool.load_state_dict(shard["continuation_pool"], rows=self._shard_rows(shard))
+            self._continuation_pool.load_state_dict(shard["continuation_pool"], rows=self._read_rows())
             restore_rng(shard["rng"], self.device)
             self._rng_origin_seed = int(shard["seed"])
         except Exception as error:
@@ -1061,8 +823,6 @@ class KestrelRunner(StageRunner):
 
             self._refused_load = f"a failed install: {describe(error)}"
             raise
-        finally:
-            self._rows = None
 
     def fresh_state(self):
         state = super().fresh_state()

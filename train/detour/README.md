@@ -16,21 +16,20 @@ with the exact convex hulls of the simulator. It tries simple paths first and mo
 is stored has passed the replay.
 
 - One GPU needs about one minute per object, 6 GB of memory and 8 to 10 CPU cores. The labels of our set take about 35 GB.
-- Finished objects are skipped. Several machines that share the folder may work at the same time:
-  `train/detour/run.sh --labels-only` with the arguments that `prepare.sh --dry-run` prints.
+- Finished objects are skipped. In a Slurm job all GPUs of all nodes share the objects.
 - The replay is C++ and is compiled at the first use. It needs `g++` and the extra `detour`.
 
 ## Step 12: field
 
-One GPU, about 6 minutes. All paths are packed into one file, about 0.26 GB per object, that stays on the disk; the training is
-fast if the folder is on a local disk and the file fits into the free main memory. `train_field.py` first trains the layer for
+One GPU, about an hour, whatever the number of objects. On a GPU with more than 60 GB it runs beside step 9. All paths are
+packed into one file, about 0.26 GB per object, that stays on the disk; the training is fast if the folder is on a local disk and the file fits into the free main memory. `train_field.py` first trains the layer for
 the object's geometry, then the paths, then the final value. Files of finished parts are kept, so a rerun continues.
 
 ## Files
 
 | File | Part |
 | --- | --- |
-| `run.sh` | Both steps on one machine |
+| `run.sh` | Both steps |
 | `starts.py`, `planner.py`, `paths.py`, `world.py` | Sampling and planning on the GPU; `kernels.cu` has its CUDA kernels |
 | `hull_check.py`, `hull_check.cpp` | Replay with the exact hulls |
 | `hand.json`, `hand_model.py`, `hull_balls.py` | The hand: joints, finger nodes, and balls that cover its hulls |

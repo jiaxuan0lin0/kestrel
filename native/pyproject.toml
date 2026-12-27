@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "kestrel-native"
+version = "0.1.0"
+description = "The CPU-heavy parts of Kestrel in Rust"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2"]
+
+[tool.uv]
+# uv builds the package again when one of these changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "rust-toolchain.toml" }, { file = "src/**/*.rs" }]

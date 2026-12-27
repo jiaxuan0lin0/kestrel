@@ -343,31 +343,26 @@ def test_the_checkpoint_round_trip_keeps_rows_and_another_version_or_arm_is_refu
     codec = PoolCodec()
     runtime = bare(TARGETS, codec)
     frames = batch(codec.rows([True, False, True]), torch.rand(3, ERRORS), [111, 112, 113], donor_h=[2, 3, 4])
-    # The pool's own uids (rank 0's): the resume checks them (ContinuationStates.validate_rows).
     frames['uid'] = make_uid(torch.arange(1, 4), 0)
     runtime._merge_pool(frames)
     runtime.updates = 1
     path = tmp_path / 'pool.pt'
-    torch.save({'state': runtime.state_dict(), 'rows': runtime.rows_state()}, path)
+    torch.save({'state': runtime.state_dict(), 'rows': runtime.pool.state_dict()}, path)
     payload = torch.load(path, weights_only=True)
     assert payload['state']['ladder'] == dict(layout='T', rows=list(LAYOUTS['T'].labels()), palm_points='wrist',
                                               counting=ladder.COUNTING_POLICY, support_rule=True)
     restored = bare(TARGETS, codec)
-    assert restored.validate_rows_state(payload['state'], payload['rows'])
     # Rows admitted by an arm without the support rule (arm B, 11-30) are refused by an arm with it.
     with pytest.raises(ValueError):
-        restored.validate_rows_state(payload['state'], {**payload['rows'],
-                                                        'ladder': {**payload['state']['ladder'], 'support_rule': False}})
-    # A rows file admitted under another counting policy (e.g. v3, the hand off the table on every hold) is refused,
-    # in the checkpoint and in the rows file (Codex PLAN_D code review 3, item 3).
+        restored.load_state_dict({**payload['state'], 'ladder': {**payload['state']['ladder'], 'support_rule': False}},
+                                 rows=payload['rows'])
+    # So are rows admitted under another counting policy (e.g. v3, the hand off the table on every hold).
     old = {**payload['state']['ladder'], 'counting': 'parallel_nested_segments_contact_rows_sequential_pay_at_once_'
                                                      'deepest_forecast_v3'}
     with pytest.raises(ValueError):
-        restored.validate_rows_state(payload['state'], {**payload['rows'], 'ladder': old})
-    with pytest.raises(ValueError):
-        bare(TARGETS, codec).load_state_dict({**payload['state'], 'ladder': old}, rows=payload['rows']['pool'])
+        bare(TARGETS, codec).load_state_dict({**payload['state'], 'ladder': old}, rows=payload['rows'])
     restored._evicted.fill_(6.0)                     # Codex p2d3 L2: a pending eviction count does not survive a load
-    restored.load_state_dict(payload['state'], rows=payload['rows']['pool'])
+    restored.load_state_dict(payload['state'], rows=payload['rows'])
     assert float(restored._evicted) == 0.0 and restored.pool.evicted == 0
     for name in runtime.pool.FIELDS:
         assert torch.equal(restored.pool.rows_of(name), runtime.pool.rows_of(name)), name
@@ -380,9 +375,7 @@ def test_the_checkpoint_round_trip_keeps_rows_and_another_version_or_arm_is_refu
         other = bare(TARGETS, PoolCodec(layout=layout, palm_points=palm_points))
         assert other.state_codec.width == codec.width
         with pytest.raises(ValueError):
-            other.load_state_dict(payload['state'], rows=payload['rows']['pool'])
-        with pytest.raises(ValueError):
-            other.validate_rows_state(payload['state'], payload['rows'])
+            other.load_state_dict(payload['state'], rows=payload['rows'])
 
 
 def test_a_recurrent_reset_restores_one_lane_and_reverts_another_to_its_own_physics_and_zero_memory():

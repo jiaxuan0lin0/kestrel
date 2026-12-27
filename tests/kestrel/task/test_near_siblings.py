@@ -34,9 +34,15 @@ def _fold():
     return module
 
 
+def _columns(near, **columns):
+    """A table's columns (arm_starts.table_columns) with these near cells, {target: (O, L, C) bool}, targets in order."""
+    return {"target_ids": np.array(list(near)), "near_mask": np.packbits(np.concatenate(list(near.values())), axis=-1),
+            "orientation_first": np.cumsum([0, *map(len, near.values())]), **columns}
+
+
 def _near():
     """Target 1: two pairs, (0, 2) of five cells and (1, 0) of two; target 2: (0, 0) of four cells and (0, 1) of one."""
-    near = {1: np.zeros((2, 3, PER), bool), 2: np.zeros((1, 2, PER), bool)}
+    near = {1: np.zeros((2, 3, PER), bool), 2: np.zeros((1, 3, PER), bool)}
     near[1][0, 2, [_cell(0, 0, 0), _cell(0, 0, 1), _cell(8, 2, 3), _cell(4, 4, 6), _cell(15, 0, 0)]] = True
     near[1][1, 0, [_cell(3, 1, 1), _cell(3, 1, 2)]] = True
     near[2][0, 0, [_cell(0, 0, 0), _cell(1, 0, 0), _cell(2, 0, 0), _cell(3, 0, 0)]] = True
@@ -76,17 +82,16 @@ def test_siblings_only_for_targets_that_would_end_hover_only_spread_from_the_rep
 
 def test_the_fold_keeps_exactly_the_named_cells_of_a_dropped_pair():
     fold = _fold()
-    near = _near()
-    physics = ("physics", "physics.npz", (None, _rows((1, 0, 2, -1), (1, 1, 0, -1), (2, 0, 0, -1))))
-    ik = ("ik", "ik.npz", (None, _rows((1, 0, 2, _cell(0, 0, 1)))))
-    keep = ("siblings", "keep.npz", (None, _rows((1, 0, 2, _cell(8, 2, 3)), (1, 0, 2, _cell(4, 4, 6)))))
-    before, _, _ = fold.fold_near(near, [physics, ik])
-    after, entries, keeps = fold.fold_near(near, [physics, ik], [keep])
-    expected = {t: m.copy() for t, m in before.items()}
-    expected[1][0, 2, [_cell(8, 2, 3), _cell(4, 4, 6)]] = True
-    for target in near:
-        assert np.array_equal(after[target], expected[target])
-    assert not before[1].any() and int(after[1].sum()) == 2
+    columns = _columns(_near())
+    physics = ("physics", "physics.npz", _rows((1, 0, 2, -1), (1, 1, 0, -1), (2, 0, 0, -1)))
+    ik = ("ik", "ik.npz", _rows((1, 0, 2, _cell(0, 0, 1))))
+    keep = ("siblings", "keep.npz", _rows((1, 0, 2, _cell(8, 2, 3)), (1, 0, 2, _cell(4, 4, 6))))
+    before, _, _ = fold.fold_near(columns, PER, [physics, ik])
+    after, entries, keeps = fold.fold_near(columns, PER, [physics, ik], [keep])
+    expected = np.unpackbits(before, axis=-1)
+    assert not expected[:2].any() and np.flatnonzero(expected[2, 1]).tolist() == [_cell(5, 2, 2)]
+    expected[0, 2, [_cell(8, 2, 3), _cell(4, 4, 6)]] = 1
+    assert np.array_equal(np.unpackbits(after, axis=-1), expected)
     assert keeps["siblings"]["kept_cells"] == 2 and entries["physics"]["whole_pairs"] == 3
 
 
@@ -97,11 +102,11 @@ def test_the_fold_keeps_exactly_the_named_cells_of_a_dropped_pair():
     (1, 0, 2, -1)])                # a whole pair, not a cell
 def test_a_keep_that_answers_no_whole_pair_reject_changes_nothing(cell):
     fold = _fold()
-    physics = ("physics", "physics.npz", (None, _rows((1, 0, 2, -1), (1, 1, 0, -1), (2, 0, 0, -1))))
-    ik = ("ik", "ik.npz", (None, _rows((1, 0, 2, _cell(0, 0, 1)))))
-    before, _, _ = fold.fold_near(_near(), [physics, ik])
-    after, _, keeps = fold.fold_near(_near(), [physics, ik], [("siblings", "keep.npz", (None, _rows(cell)))])
-    assert all(np.array_equal(after[t], before[t]) for t in before) and keeps["siblings"]["kept_cells"] == 0
+    physics = ("physics", "physics.npz", _rows((1, 0, 2, -1), (1, 1, 0, -1), (2, 0, 0, -1)))
+    ik = ("ik", "ik.npz", _rows((1, 0, 2, _cell(0, 0, 1))))
+    before, _, _ = fold.fold_near(_columns(_near()), PER, [physics, ik])
+    after, _, keeps = fold.fold_near(_columns(_near()), PER, [physics, ik], [("siblings", "keep.npz", _rows(cell))])
+    assert np.array_equal(after, before) and keeps["siblings"]["kept_cells"] == 0
 
 
 def _rung_list(path, rows, ladder=None):
@@ -127,7 +132,7 @@ def test_the_fold_sets_the_named_held_up_pairs_feedforward_rungs_and_refuses_one
         lift = np.zeros((2, 3), np.float32)
         lift[1, 0] = lift[0, 2] = 0.02
         rung = np.where(lift[..., None] > 0, NO_RUNG, 0).astype(np.uint8).repeat(START_BINS, -1)
-        return {1: {"lift_m": lift, "feedforward_rung": rung}}
+        return _columns({1: np.zeros((2, 3, 8), bool)}, lift_m=lift, feedforward_rung=rung)
 
     def apply(folded, path):
         return fold.fold_feedforward(folded, path, fold.read_feedforward(path))
@@ -135,9 +140,9 @@ def test_the_fold_sets_the_named_held_up_pairs_feedforward_rungs_and_refuses_one
     held = [2, NO_RUNG, 14, 0, 5, 5, NO_RUNG, 1, 3]
     folded = tables()
     entry = apply(folded, _rung_list(tmp_path / "ok.npz", [(1, 1, 0, held), (1, 0, 2, [0] * START_BINS)]))
-    expected = tables()[1]["feedforward_rung"]
+    expected = tables()["feedforward_rung"]
     expected[1, 0], expected[0, 2] = held, 0
-    assert np.array_equal(folded[1]["feedforward_rung"], expected)
+    assert np.array_equal(folded["feedforward_rung"], expected)
     assert (entry["pairs"], entry["held_up_pairs"], entry["usable_entries"]) == (2, 2, 7 + START_BINS)
     for name, row, message in (("table", (1, 0, 0, [1] + [0] * 8), "on the table"),
                                ("none", (1, 1, 0, [NO_RUNG] * START_BINS), "at least one of them"),
@@ -161,10 +166,10 @@ def test_the_fold_refuses_rung_lists_that_do_not_give_every_surviving_pair_one_r
         return path, fold.read_feedforward(path)
 
     good = [rungs("main", (1, 0, 1, zero)), rungs("siblings", (1, 1, 0, held))]
-    fold.check_rung_coverage(good, {1: near})
+    fold.check_rung_coverage(good, _columns({1: near}))
     bad = {"duplicate_in_list": [rungs("main", (1, 0, 1, zero), (1, 0, 1, held)), good[1]],
            "duplicate_across_lists": [good[0], rungs("siblings", (1, 1, 0, held), (1, 0, 1, held))],
            "missing": [good[0]],
            "stale": [*good, rungs("old", (1, 1, 2, held))]}[fault]
     with pytest.raises(ValueError, match="more than one|no feed-forward rung row|left without near cells"):
-        fold.check_rung_coverage(bad, {1: near})
+        fold.check_rung_coverage(bad, _columns({1: near}))

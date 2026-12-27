@@ -324,7 +324,7 @@ def way_cell(data: wp.array2d(dtype=wp.int16), cell: wp.int64):
 def way_excess(field: int, local: wp.vec3, origin: wp.array(dtype=wp.vec3), field_centre: wp.array(dtype=wp.vec3),
                shape: wp.array2d(dtype=int), offset: wp.array(dtype=wp.int64), spacing: float, unit: float,
                data: wp.array2d(dtype=wp.int16)):
-    """The detour excess [m] of grid ``field`` at ``local`` (object frame), the table's lookup (wayfield2.lookup):
+    """The detour excess [m] of grid ``field`` at ``local`` (object frame), the table's lookup:
     with c0 = field_centre[field] and the box [origin, origin + (n - 1) spacing] (the table's own spacing), q = c0 +
     (local - c0) clip(s, 0, 1), s the smallest over the axes of ray_exit of the ray from c0 through local - q = local
     inside the box (s >= 1), else the point where the segment from local to c0 enters it (outside the box nothing

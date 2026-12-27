@@ -1,0 +1,32 @@
+{
+ "source_commit": "989385e75ea884bff0438d843c3a9de33c54d9d7",
+ "saved_cfg": "logs/rsl_rl/rbp_contact_guidance_20261027/2026-10-27_20-28-10_RBPcg_A_s42_extended1/params/env.yaml",
+ "manifest": "logs/training/rbp_contact_guidance_20261027/snap_989385e75ea8/manipulation/tasks/sinobj_mulgra/data/contact_guidance_targets_20261027/manifest.json",
+ "shared_layout": "term_order_grasp.json; source records documented in sources.json",
+ "metric_vocabulary": "metric_keys_grasp.txt (shared raw producers and pool); A reward/termination fields renamed below",
+ "renaming": {
+  "thumb_contact_progress": "thumb_contact_record",
+  "other_contact_progress": "finger_contact_record",
+  "grasp_confirmation_progress": "grasp_confirmation_record",
+  "strict_target_progress": "pose_potential",
+  "strict_target_hold_progress": "success_hold_record",
+  "strict_hand_progress": "hand_potential",
+  "table_contact": "table_contact_cost",
+  "hand_joint_load": "hand_joint_load_cost",
+  "hand_over_limit_cost": "hand_command_over_limit_cost",
+  "unsafe_contact": "overload",
+  "stage_success": "success",
+  "grasp_stable_progress": "grasp_stability_record",
+  "hand_feedforward_fight": "feedforward_fight_cost",
+  "stage_success_margin": "success_margin_bonus",
+  "stage_success_next_tick": "next_tick_bonus",
+  "strict_contact_hold_progress": "contact_hold_potential",
+  "severe_table_collision": "hand_table_overload",
+  "excessive_object_contact": "hand_object_overload"
+ },
+ "omissions": {
+  "zero_weight_rewards": "inactive manager terms",
+  "table_contact_quality": "A sets table_contact_guide_enabled=false; zero contribution; diagnostic shadow omitted"
+ },
+ "observations": "mainline shared input layout plus A contact_stage_context; current main model contract replaces retired module paths"
+}

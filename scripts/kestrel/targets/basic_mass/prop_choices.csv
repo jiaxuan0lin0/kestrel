@@ -1,0 +1,13 @@
+category,apply,law,coefficient,ref_mm,power,extra_g,evidence,assumption
+knife,all,skin,0.18,,,6,prior,塑料钝刀道具
+drill,all,skin,0.22,,,25,prior,塑料电钻道具（无电池或电机）
+pliers,all,volume,0.72,,,10,prior,轻质钳子道具（含连接件）
+camera,all,skin,0.24,,,20,prior,轻型相机空壳
+flashlight,over,skin,0.29,,,30,prior,轻质手电筒外壳
+frying pan,all,skin,0.17,,,25,prior,轻质塑料锅道具含柄
+saucepan,all,skin,0.17,,,25,prior,轻质塑料锅道具含柄
+book,all,paperback,1,,,0,Penguin6,普通纸质平装书
+pumpkin,over,volume,0.14,,,0,prior,泡沫南瓜
+speaker,all,skin,0.22,,,18,prior,轻型音箱空壳
+radio,all,skin,0.19,,,25,prior,轻型收音机空壳
+baking pan,all,skin,0.17,,,0,prior,薄塑料烤盘道具

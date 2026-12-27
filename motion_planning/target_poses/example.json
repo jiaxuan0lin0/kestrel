@@ -1,0 +1,28 @@
+{
+  "description": "Copy this file to the next positive integer name, for example 2.json, then replace the joint values.",
+  "units": "radians",
+  "hand_qpos_rad": {
+    "right_thumb_CMC_FE": 1.204,
+    "right_thumb_CMC_AA": -0.31415,
+    "right_thumb_MCP_FE": 0.547,
+    "right_thumb_MCP_AA": -0.31415,
+    "right_thumb_IP": 1.22,
+    "right_index_MCP_FE": 0.87,
+    "right_index_MCP_AA": -0.071,
+    "right_index_PIP": 1.02,
+    "right_index_DIP": 1.02,
+    "right_middle_MCP_FE": 0.76,
+    "right_middle_MCP_AA": -0.019,
+    "right_middle_PIP": 1.02,
+    "right_middle_DIP": 1.02,
+    "right_ring_MCP_FE": 0.75,
+    "right_ring_MCP_AA": 0.062,
+    "right_ring_PIP": 1.02,
+    "right_ring_DIP": 1.02,
+    "right_pinky_CMC": 0.001,
+    "right_pinky_MCP_FE": 0.87,
+    "right_pinky_MCP_AA": 0.058,
+    "right_pinky_PIP": 1.02,
+    "right_pinky_DIP": 1.02
+  }
+}

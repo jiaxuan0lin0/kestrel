@@ -1,0 +1,13 @@
+{
+  "schema": "h22_trajectory_validation_worklist",
+  "trajectory_ids": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "minimum_hand_rms_rad": 0.008,
+  "object_yaws_rad": [
+    0.0
+  ]
+}

@@ -1,0 +1,78 @@
+{
+ "description": "The fingertip constants that a fingertip way table repeats (scripts/kestrel/task/way/way_tables.py): per finger, thumb to pinky, the pad's focal point in the frame of its DP link and of its elastomer link, metres, and the clearance of that point, metres.",
+ "focal_dp": [
+  [
+   0.01525429729372263,
+   -0.0034779293928295374,
+   6.662646046606824e-05
+  ],
+  [
+   0.013475402258336544,
+   -0.0030428168829530478,
+   -4.013919533463195e-05
+  ],
+  [
+   0.013367668725550175,
+   -0.0030469500925391912,
+   2.7798378141596913e-05
+  ],
+  [
+   0.01340517308562994,
+   -0.0029976528603583574,
+   2.9258029826451093e-05
+  ],
+  [
+   0.013449875637888908,
+   -0.002998289419338107,
+   5.8007055486086756e-05
+  ]
+ ],
+ "focal_elastomer": [
+  [
+   6.657042831648141e-05,
+   -0.01525428518652916,
+   0.003477985505014658
+  ],
+  [
+   -4.018869367428124e-05,
+   -0.013475391082465649,
+   0.003042866475880146
+  ],
+  [
+   2.7798378141596913e-05,
+   -0.013367668725550175,
+   0.0030469500925391912
+  ],
+  [
+   2.9208789783297107e-05,
+   -0.013405161909759045,
+   0.0029977019876241684
+  ],
+  [
+   5.795765173388645e-05,
+   -0.013449864462018013,
+   0.0029983387794345617
+  ]
+ ],
+ "clear": [
+  0.007007217966020107,
+  0.00571006815880537,
+  0.00570571469143033,
+  0.005755437072366476,
+  0.005754013080149889
+ ],
+ "dp_links": [
+  "right_thumb_DP",
+  "right_index_DP",
+  "right_middle_DP",
+  "right_ring_DP",
+  "right_pinky_DP"
+ ],
+ "elastomer_links": [
+  "right_thumb_elastomer",
+  "right_index_elastomer",
+  "right_middle_elastomer",
+  "right_ring_elastomer",
+  "right_pinky_elastomer"
+ ]
+}

@@ -1,0 +1,9 @@
+# .git stays in the image: check_environment.py compares the commits, and a run logs its own.
+.venv
+**/__pycache__
+**/*.egg-info
+data
+logs
+outputs
+runs
+videos

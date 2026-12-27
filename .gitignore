@@ -1,0 +1,26 @@
+# Most runtime outputs are disposable.  Validated reset pools are the one
+# generated artifact consumed directly by task configurations, so keep that
+# directory visible to version control for reproducible training defaults.
+outputs/*
+!outputs/motion_planning/
+outputs/motion_planning/*
+!outputs/motion_planning/validated_reset_pools/
+outputs/motion_planning/validated_reset_pools/*
+!outputs/motion_planning/validated_reset_pools/*.json
+__pycache__/
+artifacts/
+command/
+logs/
+datasets/
+
+# uv-managed environment, and what train/setup.sh adds
+.venv/
+/.tools/
+/.setup.lock
+*.egg-info/
+
+# The data directory (core/data_root.py): files or a link to a shared copy.
+/data
+
+# Training runs (train/launch.sh).
+/runs/

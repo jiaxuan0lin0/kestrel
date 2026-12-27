@@ -1,0 +1,15 @@
+{
+  "schema": "h22_trajectory_sampling_worklist",
+  "trajectory_ids": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "sample_count": 16,
+  "progress_range": [
+    0.0,
+    1.0
+  ],
+  "include_progress_bounds": false
+}

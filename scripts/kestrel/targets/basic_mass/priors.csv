@@ -1,0 +1,83 @@
+category,law,coefficient,ref_mm,power,extra_g,evidence,assumption
+spray bottle,trigger,34,,0.5,24,trigger,塑料喷壶（空瓶含喷头）
+pitcher,skin,0.20,,,0,YCB19,无盖塑料壶
+bottle,skin,0.06,,,4,prior,带盖轻塑料瓶
+detergent,skin,0.09,,,10,prior,带盖厚塑料瓶
+shampoo,skin,0.085,,,7,prior,带盖塑料瓶
+deodorant,skin,0.12,,,7,prior,带盖除臭剂包装
+toothpaste,skin,0.055,,,4,prior,薄管含盖
+pill bottle,skin,0.08,,,6,prior,带盖塑料药瓶
+can,skin,0.055,,,0,prior,薄铝空罐
+jar,skin,0.16,,,8,prior,塑料广口罐
+milk carton,skin,0.047,,,3,prior,纸塑盒
+box,skin,0.055,,,0,prior,纸盒
+food box,skin,0.046,,,0,prior,纸盒包装
+lunch box,skin,0.19,,,0,prior,硬壳便当盒
+wine bottle,skin,0.06,,,4,ALPLA-PET,带盖 PET 酒瓶道具
+mug,skin,0.22,,,8,prior,塑料杯含把手
+cup,skin,0.20,,,0,prior,可重复使用塑料杯
+bowl,skin,0.20,,,0,prior,薄壁塑料碗
+plate,skin,0.15,,,0,prior,薄壁塑料盘
+teapot,plastic_pot,1,,,0,Akebono3,带盖塑料茶壶（空壶）
+flower pot,skin,0.21,,,0,prior,塑料花盆
+vase,skin,0.20,,,8,prior,塑料花瓶
+baking pan,skin,0.27,,,0,prior,金属烤盘
+frying pan,skin,0.55,,,50,prior,金属锅加把手
+saucepan,skin,0.55,,,50,prior,金属锅加把手
+teddy bear,volume,0.085,,,0,prior,轻质填充物
+cap,skin,0.06,,,0,prior,带帽檐布帽
+shoe,length,320,290,2,0,prior,单只鞋
+glasses,length,27,150,2,0,prior,塑料框树脂镜片眼镜
+pencil case,skin,0.11,,,6,prior,空笔袋
+rubber duck,skin,0.18,,,0,prior,空心橡胶玩具
+toy car,volume,0.3,,,0,prior,塑料玩具车
+toy truck,volume,0.4,,,0,prior,塑料玩具卡车
+rubik cube,length,85,57,2,0,prior,含转轴塑料魔方
+pistol,volume,0.55,,,0,prior,塑料道具
+ball,length,123,140,2,0,YCB53,空心小足球
+apple,length,68,75,2,0,YCB13,塑料水果
+peach,length,33,59,2,0,YCB15,塑料水果
+orange,length,47,73,2,0,YCB17,塑料水果
+banana,length,66,190,2,0,YCB11,塑料水果
+avocado,skin,0.22,,,0,prior,塑胶蔬果道具
+lemon,length,29,68,2,0,YCB14,塑料水果
+cucumber,skin,0.22,,,0,prior,塑胶蔬果道具
+pumpkin,volume,0.65,,,0,prior,含空腔南瓜
+croissant,volume,0.27,,,0,prior,发泡塑料面包道具
+book,paper,1,,,0,Penguin6,网格等厚纸质平装书
+notepad,volume,0.76,,,0,prior,纸本
+tissue box,volume,0.14,,,0,prior,含纸巾
+toilet paper,volume,0.16,,,0,prior,含芯卷纸
+candle,volume,0.90,,,0,prior,蜡烛
+light bulb,length,65,125,2,0,prior,塑料罩LED灯泡
+tape,volume,0.70,,,0,prior,带芯胶带卷
+tape measure,volume,1.5,,,0,prior,塑壳卷尺
+tape dispenser,skin,0.20,,,15,prior,塑料胶带座（无配重）
+pen,length,14,150,2,0,prior,普通笔
+pencil,length,7,175,2,0,prior,普通木铅笔，模型过粗
+marker,length,15.8,121,2,0,YCB40,空心记号笔
+scissors,length,82,200,2,0,YCB37,轻型剪刀含塑料握把
+screwdriver,length,97,215,2.5,0,YCB43,复合柄螺丝刀
+wrench,spanner,1,,,0,Unior110,轻型扳手（按相近长度工具标定）
+knife,length,110,260,2,0,prior,含柄刀具
+can opener,length,185,200,2,0,prior,金属开罐器
+pliers,length,200,200,2.5,0,prior,金属钳
+hammer,mallet,120,40,2.55,0,GU40-55,轻型橡胶锤（含木柄）
+drill,length,895,200,2,0,YCB35,电钻，实际可能超重
+dumbbell,skin,0.12,,,0,prior,空心塑料哑铃道具（无配重）
+stapler,skin,0.28,,,20,prior,塑料壳轻型订书机
+flashlight,volume,0.85,,,0,prior,带电池手电筒
+toothbrush,volume,0.75,,,3,prior,塑料牙刷
+cellphone,skin,0.28,,,15,prior,塑料手机道具（无电池）
+tablet,skin,0.25,,,25,prior,塑料平板道具（无电池）
+calculator,skin,0.39,,,0,prior,计算器
+camera,length,320,130,2,0,prior,带镜头相机
+mouse,length,95,125,2,0,prior,鼠标
+remote,skin,0.33,,,8,prior,遥控器
+radio,volume,0.36,,,0,prior,便携收音机
+clock,skin,0.28,,,20,prior,塑料罩台钟
+speaker,volume,0.55,,,0,prior,单只音箱
+headphones,length,240,205,2,0,prior,头戴式耳机
+game controller,length,245,160,2,0,prior,游戏手柄
+handheld console,length,200,170,2,0,prior,掌机
+power strip,volume,0.5,,,0,prior,不含外接线

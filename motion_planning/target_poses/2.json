@@ -1,0 +1,26 @@
+{
+  "hand_qpos_rad": {
+    "right_thumb_CMC_FE": 0.8487865328788757,
+    "right_thumb_CMC_AA": -0.2130986750125885,
+    "right_thumb_MCP_FE": 0.476986825466156,
+    "right_thumb_MCP_AA": -0.20149682462215424,
+    "right_thumb_IP": 0.9977585077285767,
+    "right_index_MCP_FE": 0.6555449962615967,
+    "right_index_MCP_AA": -0.05349849909543991,
+    "right_index_PIP": 0.7685700058937073,
+    "right_index_DIP": 0.7685700058937073,
+    "right_middle_MCP_FE": 0.18946799635887146,
+    "right_middle_MCP_AA": -0.004736700095236301,
+    "right_middle_PIP": 0.254285991191864,
+    "right_middle_DIP": 0.254285991191864,
+    "right_ring_MCP_FE": 0.21660000085830688,
+    "right_ring_MCP_AA": 0.017905600368976593,
+    "right_ring_PIP": 0.2945759892463684,
+    "right_ring_DIP": 0.2945759892463684,
+    "right_pinky_CMC": 0.0003150000120513141,
+    "right_pinky_MCP_FE": 0.2740499973297119,
+    "right_pinky_MCP_AA": 0.01827000081539154,
+    "right_pinky_PIP": 0.3212999999523163,
+    "right_pinky_DIP": 0.3212999999523163
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "drop_height_m": 0.003,
+  "spawn_clearance_m": 0.0,
+  "settle_s": 4.0,
+  "verify_s": 1.0,
+  "minimum_accepted": 64,
+  "max_attempts_per_object": 512,
+  "max_speed_m_s": 0.3,
+  "max_spin_rad_s": 1.5,
+  "max_verify_shift_m": 0.005,
+  "max_verify_rotation_rad": 0.05,
+  "max_bottom_gap_m": 0.002,
+  "max_penetration_m": 0.002
+}

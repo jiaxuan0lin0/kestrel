@@ -1,0 +1,174 @@
+# Kestrel on Isaac Lab 3.1 and Newton, without Isaac Sim.
+#
+# ``uv sync --extra cu130`` creates ``.venv`` with Isaac Lab (the ``third_party/IsaacLab`` submodule, editable), Newton,
+# MuJoCo Warp, PyTorch and this project, in the exact versions of uv.lock.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kestrel"
+version = "0.1.0"
+description = "Reinforcement learning of grasp for a Franka FR3 arm with a H22 hand, in Newton through Isaac Lab."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # ----- Isaac Lab source packages (editable, from the submodule) -----
+    "isaaclab",
+    "isaaclab-assets",
+    "isaaclab-contrib",
+    "isaaclab-experimental",
+    "isaaclab-isaacsim",
+    "isaaclab-neural",
+    "isaaclab-newton",
+    "isaaclab-ov",
+    "isaaclab-ppisp",
+    "isaaclab-rl",
+    "isaaclab-tasks",
+    "isaaclab-tasks-experimental",
+    "isaaclab-visualizers",
+    # ----- simulation and training stack -----
+    "newton[sim]",  # the commit in [tool.uv.sources]
+    "mujoco-core==4.2.0",
+    "mujoco-warp==4.2.0",
+    "warp-lang==1.20.1",
+    "warp-nn==0.5.0",
+    "tensordict==0.15.7",
+    # The custom runner extends the RSL-RL 5.0 API.
+    "rsl-rl-lib==5.0.1",
+    "usd-exchange==3.0.1",
+    "newton-usd-schemas>=0.9.0",
+    # ----- Isaac Lab runtime dependencies (mirrors third_party/IsaacLab/pyproject.toml) -----
+    "numpy>=2",
+    "onnx>=1.18.0",
+    "onnxscript>=0.5",
+    "prettytable>=3.3.0",
+    "psutil",
+    "protobuf>=4.25.8,!=5.26.0",
+    "gymnasium>=1.2.0",
+    "trimesh>=4.6.8",
+    "pyglet>=2.1.6,<3",
+    "transformers==5.17.0",
+    "einops",
+    "matplotlib>=3.10.3",
+    "pillow>=13.0.0",
+    "botocore",
+    "starlette>=1.3.1",
+    "ovstorage==0.3.0",
+    "filelock",
+    "lazy_loader>=0.4",
+    "Jinja2",
+    "pin",
+    "pin-pink==3.3.0",
+    "daqp==0.8.5",
+    "hf-xet>=1.4.1,<2.0.0",
+    "tensorboard",
+    "numba>=0.63.1",
+    "hydra-core>=1.4.0rc3",
+    "h5py>=3.15.0",
+    "packaging",
+    "rich",
+    "tqdm>=4.67.1",
+    "gitpython>=3.1.60",
+    "requests>=2.25.0",
+    "scipy>=1.18.0",
+    "coacd>=1.0.7",
+    "fast-simplification>=0.1.11",
+    "alphashape>=1.3.1",
+    "meshio>=5.3.5",
+    "pycollada>=0.9",
+    "resolve-robotics-uri-py>=0.4.0",
+    "tinyobjloader==2.0.0rc13",
+    "open3d>=0.19.0",
+    "ipywidgets>=8.0.4",  # open3d's wheel requires it, but its index metadata does not say so
+    "PyOpenGL-accelerate>=3.1.0",
+    "imgui-bundle>=1.93.101",
+    "typing-extensions>=4.15.0",
+    # ----- this project -----
+    "PyYAML>=6.0",
+    "moviepy>=1.0.3,<2.0.0.dev0",
+    "imageio>=2.37",
+    "imageio-ffmpeg>=0.6",
+    "numpy-stl>=3.2",
+]
+
+[project.optional-dependencies]
+# Exactly one of the two, for example ``uv sync --extra cu130``.
+cu130 = ["torch==2.11.0", "torchvision==0.26.0"]  # NVIDIA GPU, driver 580 or newer
+cpu = ["torch==2.11.0", "torchvision==0.26.0"]  # tests and tools without a GPU; training needs a GPU
+# On top of one of the two, only to compute new detour labels (train/detour): ``uv sync --extra cu130 --extra detour``.
+detour = ["cmeel-eigen==3.4.1"]  # the Eigen headers; hull_check.cpp is compiled with g++ at its first use
+
+[dependency-groups]
+# Installed by default with ``uv sync``.
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["manipulation*", "motion_planning*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.yaml", "*.md"]
+
+# ----- uv resolution (mirrors Isaac Lab's settings) -----
+[[tool.uv.index]]
+url = "https://pypi.nvidia.com"
+explicit = false
+
+[[tool.uv.index]]
+name = "pypi-public"
+url = "https://pypi.org/simple"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+index-strategy = "unsafe-best-match"
+prerelease = "allow"
+conflicts = [[{ extra = "cu130" }, { extra = "cpu" }]]
+constraint-dependencies = ["torch==2.11.0", "torchvision==0.26.0"]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
+required-environments = ["sys_platform == 'linux' and platform_machine == 'aarch64'"]
+python-preference = "only-managed"
+
+[tool.uv.sources]
+# Support for MuJoCo 4.2: the head of pull request 6147, not merged yet.
+newton = { git = "https://github.com/newton-physics/newton.git", rev = "dbba5bd94cf10e3a68d162abbf340aae617eeefe" }
+ovstorage = { index = "pypi-public" }
+torch = [{ index = "pytorch-cu130", extra = "cu130" }, { index = "pytorch-cpu", extra = "cpu" }]
+torchvision = [{ index = "pytorch-cu130", extra = "cu130" }, { index = "pytorch-cpu", extra = "cpu" }]
+isaaclab = { path = "third_party/IsaacLab/source/isaaclab", editable = true }
+isaaclab-assets = { path = "third_party/IsaacLab/source/isaaclab_assets", editable = true }
+isaaclab-contrib = { path = "third_party/IsaacLab/source/isaaclab_contrib", editable = true }
+isaaclab-experimental = { path = "third_party/IsaacLab/source/isaaclab_experimental", editable = true }
+isaaclab-isaacsim = { path = "third_party/IsaacLab/source/isaaclab_isaacsim", editable = true }
+isaaclab-neural = { path = "third_party/IsaacLab/source/isaaclab_neural", editable = true }
+isaaclab-newton = { path = "third_party/IsaacLab/source/isaaclab_newton", editable = true }
+isaaclab-ov = { path = "third_party/IsaacLab/source/isaaclab_ov", editable = true }
+isaaclab-ppisp = { path = "third_party/IsaacLab/source/isaaclab_ppisp", editable = true }
+isaaclab-rl = { path = "third_party/IsaacLab/source/isaaclab_rl", editable = true }
+isaaclab-tasks = { path = "third_party/IsaacLab/source/isaaclab_tasks", editable = true }
+isaaclab-tasks-experimental = { path = "third_party/IsaacLab/source/isaaclab_tasks_experimental", editable = true }
+isaaclab-visualizers = { path = "third_party/IsaacLab/source/isaaclab_visualizers", editable = true }
+
+[tool.uv.pip]
+index-strategy = "unsafe-best-match"
+prerelease = "allow"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Tests import the namespace packages ``scripts`` and ``manipulation`` from the
+# repository root; the ``pytest`` console script does not add it to sys.path.
+pythonpath = ["."]

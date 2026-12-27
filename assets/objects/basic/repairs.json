@@ -1,0 +1,496 @@
+{
+  "base_manifest_sha256": "4731ea6ef793ab9e35c86c5c29e0a1d2fdc2b7ad478a9142c3b6b77f12844357",
+  "objects": {
+    "0cccfa31993d4397856cc17a0f734405": {
+      "slot": 0,
+      "visual": false,
+      "base_geometry_sha256": "112978c02d6e1d2b29b85eee4c8c9ca6974f95b4fb6d96739cb165ed41645eb2"
+    },
+    "63b96539e5da4fcebd868de736aa572e": {
+      "slot": 2,
+      "visual": false,
+      "base_geometry_sha256": "a59dddc8b69f7bc3c4029cb85947b2a8d1f7e3e4d32fb66682db2224cc890e84"
+    },
+    "6b354c38d5614fadb081f3dd3703275c": {
+      "slot": 5,
+      "visual": false,
+      "base_geometry_sha256": "f958f06883b368a103e9551577d4ebaf619c4fe38c1534f69695dbf0dd8e3c84"
+    },
+    "core_bottle_688eacb56a16702f9a6e43b878d5b335": {
+      "slot": 8,
+      "visual": false,
+      "base_geometry_sha256": "f7b7d3d7ad17683120b3dd020f0101ca2550e90ada883403fdd952bc22cd70c6"
+    },
+    "core_bottle_81bf26a14c2dda38c19359cf6b65431e": {
+      "slot": 9,
+      "visual": false,
+      "base_geometry_sha256": "be25be6e258dcabb30a50533c30b24b4ed3c8ca682c8b9fc7275ca8692d29c65"
+    },
+    "core_bottle_dd686080a4d1cac8e85013a1e4383bdd": {
+      "slot": 10,
+      "visual": false,
+      "base_geometry_sha256": "ae77e63f0bf61bff44beda68a346a03e7166a6e0ad2c8b4bfb93615d39072628"
+    },
+    "core_bowl_64d7f5eb886cfa48ce6101c7990e61d4": {
+      "slot": 11,
+      "visual": true,
+      "base_geometry_sha256": "78734378afa0961a2c4fccbfaf574c3ce384a4cf31d2e337a02a7de0e0645eff",
+      "pla_g": 194.17
+    },
+    "core_bowl_a1d26a16a0caa78243f1c519d66bb167": {
+      "slot": 12,
+      "visual": false,
+      "base_geometry_sha256": "4c844890addda347fa32c81ca7128de86f9fe1d9a64dc2acc091e99a0114dc0a"
+    },
+    "core_bowl_ae5c7d8a453d3ef736b0f2a1430e993a": {
+      "slot": 13,
+      "visual": true,
+      "base_geometry_sha256": "5daf1eed752f93785eca2d7f1ead53b9d0e337cbc13d93181bebdf54ead0445b",
+      "pla_g": 124.06
+    },
+    "core_cellphone_9090bc906ec8d80aca54a3214c333cc": {
+      "slot": 15,
+      "visual": false,
+      "base_geometry_sha256": "83bf4d0031221ab2c93e83c3599684f0f2da001159e53e5a90e94a7644625544"
+    },
+    "core_knife_35233c0d786b5956d25d105fdf500c48": {
+      "slot": 18,
+      "visual": false,
+      "base_geometry_sha256": "281a2ec6cd58eb5767174afa8d3040c220850570700047c016b74b0037d875f6"
+    },
+    "core_knife_3fb80a70e65eff5dd65ee87f16099336": {
+      "slot": 19,
+      "visual": false,
+      "base_geometry_sha256": "5247503dd658f1c3288843a4c7d75a07bece0407c36138cb72f503960d46da6a"
+    },
+    "core_mug_28f1e7bc572a633cb9946438ed40eeb9": {
+      "slot": 22,
+      "visual": false,
+      "base_geometry_sha256": "d5f9b987f4a71078145ca65064a3d7b6642fb2a19714c614c850bec4af4eb59f"
+    },
+    "core_pistol_378c3f18cf130bace1f2a1daf140ac9f": {
+      "slot": 26,
+      "visual": false,
+      "base_geometry_sha256": "bfc991fd09af8b3e03bee272f26a525e81d37a0f1d4b4b1f8769a6ab46fa3fd2"
+    },
+    "core_pistol_70459a553f42c300f85b811e02bb4272": {
+      "slot": 27,
+      "visual": false,
+      "base_geometry_sha256": "b1d44efa1344e109c0424040b4a84cd105335f6818b9d5928154b75c3bae132c"
+    },
+    "core_pistol_8c944c84863d3d6254b976bcc599b162": {
+      "slot": 28,
+      "visual": false,
+      "base_geometry_sha256": "b8c3fad47f565ce5964ca22c57a000635ea9cc68194a9218bd8458e40eae740e"
+    },
+    "core_pistol_db298a7cb95aea676ecdf20adf3e54ce": {
+      "slot": 29,
+      "visual": false,
+      "base_geometry_sha256": "0e93acbee8bd9b6e594b17e8b8fc8a85d0f7c540f0f572ef551a2fb02fab9ad7"
+    },
+    "core_pistol_ed051e6c8ac281facb14d3281c3904f0": {
+      "slot": 30,
+      "visual": false,
+      "base_geometry_sha256": "e111c1732e987182762dfbff8212595188548b35962bc7947dd2b5511ea572fd"
+    },
+    "ddg_gd_avocado_poisson_000": {
+      "slot": 36,
+      "visual": false,
+      "base_geometry_sha256": "3addc25f7a81911198a201df0bb1e54edb7d71be39f13f8f08d94821e70c1367"
+    },
+    "ddg_gd_detergent_bottle_poisson_001": {
+      "slot": 48,
+      "visual": false,
+      "base_geometry_sha256": "799c1a2febe673a9691c5b5aaaa625aaeefd9b79ad25342ed900329b9888e985"
+    },
+    "ddg_gd_detergent_bottle_poisson_007": {
+      "slot": 49,
+      "visual": false,
+      "base_geometry_sha256": "9f959f457c70a1feda1ad5a8747795d4842a72b73f9303d23c905b646d59fcea"
+    },
+    "ddg_gd_drill_poisson_000": {
+      "slot": 50,
+      "visual": false,
+      "base_geometry_sha256": "0ff8a329e1bab491adcf7e7d70cdae26a687d5a838dd5d0067669cf1e32b4a65"
+    },
+    "ddg_gd_dumpbell_poisson_000": {
+      "slot": 52,
+      "visual": false,
+      "base_geometry_sha256": "6a1608203698f6263d7499678e2bdcca808ca592733af44fa9f99c615b7c5c3f"
+    },
+    "ddg_gd_hammer_poisson_013": {
+      "slot": 56,
+      "visual": false,
+      "base_geometry_sha256": "08de274716a1acf48b4961e60f34fee45469f0b5d53052b1691c2947bf55f72b"
+    },
+    "ddg_gd_hammer_poisson_031": {
+      "slot": 57,
+      "visual": false,
+      "base_geometry_sha256": "573e387a540fad2399e52e76d1df4c7d55382181fc443d6b257dc1b2e272d0bd"
+    },
+    "ddg_gd_light_bulb_poisson_008": {
+      "slot": 64,
+      "visual": false,
+      "base_geometry_sha256": "bd8bd3b9e1cb488ebeb210bfb53fb68d102abac649c87c616aca9edf5cd197c8"
+    },
+    "ddg_gd_pan_poisson_017": {
+      "slot": 67,
+      "visual": false,
+      "base_geometry_sha256": "3505eb26611a2710420f47a7017b299809ba21056d80b067703d510a6be00f84"
+    },
+    "ddg_gd_pitcher_poisson_001": {
+      "slot": 68,
+      "visual": false,
+      "base_geometry_sha256": "b6e9a24ef00f4896d5aa63e4744773a389fb3b59c5bdd0e0593808048d4e6102"
+    },
+    "ddg_gd_pliers_poisson_015": {
+      "slot": 70,
+      "visual": false,
+      "base_geometry_sha256": "d42b69a9809e15651bc830e79a09ffeefca800b80343e1377e7000ec35c57cd2"
+    },
+    "ddg_gd_pliers_poisson_017": {
+      "slot": 71,
+      "visual": false,
+      "base_geometry_sha256": "87a30a2d7860aef76dcee35739ebe563b7b9b8d376bd8d36040a3fbfb471fe96"
+    },
+    "ddg_gd_rubik_cube_poisson_005": {
+      "slot": 75,
+      "visual": true,
+      "base_geometry_sha256": "5fb978ac70d280c3edd77a8ee018d78641b2cd05ebc04b77437b48e18f5663c3",
+      "pla_g": 52.76
+    },
+    "ddg_gd_saucepan_poisson_000": {
+      "slot": 76,
+      "visual": false,
+      "base_geometry_sha256": "10e5eb7c95202e4bda1960e4129ac27e40ce7e2eb2fc261e868a19b9680427ed"
+    },
+    "ddg_gd_spray_bottle_poisson_003": {
+      "slot": 83,
+      "visual": false,
+      "base_geometry_sha256": "955dc2ca3c43b5fd2012a6d46fa53d8dc5201ec8c9e1d4efe5a6d6f408c60f52"
+    },
+    "ddg_gd_stapler_poisson_004": {
+      "slot": 84,
+      "visual": false,
+      "base_geometry_sha256": "cbe6f77d52544c99629c2b18d959de4b4b24a8199932782f0f2e22de5bd74c39"
+    },
+    "ddg_gd_toothpaste_tube_poisson_003": {
+      "slot": 90,
+      "visual": false,
+      "base_geometry_sha256": "0c595c54fc96eb555953a100e0f8a52ed6e64001d04ddb4ffc8e4981d960b919"
+    },
+    "mujoco_Big_Dot_Pink_Pencil_Case": {
+      "slot": 102,
+      "visual": false,
+      "base_geometry_sha256": "253f81a675aa9603032446d36cc3ba92512cc0d62ed4e43fb10341e4b974d7d6"
+    },
+    "mujoco_JBL_Charge_Speaker_portable_wireless_wired_Green": {
+      "slot": 104,
+      "visual": false,
+      "base_geometry_sha256": "cd2c7eeb72ff2e9df61bf929c7aa763b2e365f19333bf3026986e2d542e07a5a"
+    },
+    "mujoco_Mens_Authentic_Original_Boat_Shoe_in_Navy_Leather_NHHQddDLQys": {
+      "slot": 106,
+      "visual": false,
+      "base_geometry_sha256": "36093c29ba33e009d98bc8f145d79229efa298ac5da07eef182944da09aef1c4"
+    },
+    "mujoco_Nordic_Ware_Original_Bundt_Pan": {
+      "slot": 107,
+      "visual": true,
+      "base_geometry_sha256": "e2cd1ac32dd7a86ad2ab97b6d75a4ae983ea5ca1cd8939cb656516589c1efe25",
+      "pla_g": 370.08
+    },
+    "mujoco_OXO_Soft_Works_Can_Opener_SnapLock": {
+      "slot": 108,
+      "visual": false,
+      "base_geometry_sha256": "9f109c18d58a19df886ffca545842f507f1460f541464a7a8d1442a927b5862b"
+    },
+    "mujoco_Olive_Kids_Dinosaur_Land_Lunch_Box": {
+      "slot": 109,
+      "visual": false,
+      "base_geometry_sha256": "ecba3f2f21f14eca9b8a7f1f9c11ec8b73f0b764b72d541fb9541c74bae7eba1"
+    },
+    "mujoco_Razer_Abyssus_Ambidextrous_Gaming_Mouse": {
+      "slot": 110,
+      "visual": false,
+      "base_geometry_sha256": "4efda8611e164fab871541b820c464d22f97f849e9c7b7904eb9ce02df649eba"
+    },
+    "mujoco_Threshold_Porcelain_Teapot_White": {
+      "slot": 114,
+      "visual": false,
+      "base_geometry_sha256": "44614dcacd643d0e691eedbc28b32c908dcded11ddaf9426645b0dfa7a22707f"
+    },
+    "oak_035_power_drill": {
+      "slot": 115,
+      "visual": false,
+      "base_geometry_sha256": "c8fa301ab3e45dfeecf35ecb0cc746991b0d2d49c2ccdee984aac6e5df2709dc"
+    },
+    "oak_contactpose_toothbrush": {
+      "slot": 117,
+      "visual": false,
+      "base_geometry_sha256": "e5bcd13894d42f9d2236f3190bea56a26c8d9d94a6f454f1ecf665b1e97c52c8"
+    },
+    "oak_omo_cleaner": {
+      "slot": 119,
+      "visual": false,
+      "base_geometry_sha256": "01ad22fe46c4e408c47a94c2d02a43effc99b5057f1dc2ea3b37b0ad3f514299"
+    },
+    "oak_screwdriver_3": {
+      "slot": 120,
+      "visual": false,
+      "base_geometry_sha256": "96044beeee9f88ab0471d65873ce1089643ceb43e53960aa2307397d340c5235"
+    },
+    "oak_toothbrush_maya3": {
+      "slot": 121,
+      "visual": false,
+      "base_geometry_sha256": "773ec0d3a8837d4ce49c1ec149a223389140d8a9df70f93770abf8c37ffb15cb"
+    },
+    "objv_65dad750": {
+      "slot": 123,
+      "visual": false,
+      "base_geometry_sha256": "8303933e18e42c3a247a7cc54a8eb419ee8ad6dcc937e799afb718b53a4b5c2d"
+    },
+    "objv_9399c720": {
+      "slot": 124,
+      "visual": false,
+      "base_geometry_sha256": "df92bc4192bd7b8d5b9800cca54f4c13f92d8566450ce61b66e483583fdea5e1"
+    },
+    "objv_c48ef19c": {
+      "slot": 125,
+      "visual": false,
+      "base_geometry_sha256": "4bb35b19fcf152df7695aab92deae35bfa712ec14c40f03c24d893b4c68d08f1"
+    },
+    "objv_e0304800": {
+      "slot": 126,
+      "visual": false,
+      "base_geometry_sha256": "cfc19f6bc8408dbf4b5ead1e2ebba7c939dc0090c847799682883333d2a15e6b"
+    },
+    "sem_Bear_1a0312faac503f7dc2c1a442b53fa053": {
+      "slot": 127,
+      "visual": false,
+      "base_geometry_sha256": "ee7ad1f3c70fc175123be82947bbc97f2b5746e9da219265e768171f47705996"
+    },
+    "sem_Bear_66dfcafd1ca29817de1afe4c8aa3dcce": {
+      "slot": 128,
+      "visual": false,
+      "base_geometry_sha256": "1b433c528d255a9256943c1aabc008bcfa2f3e9b9597d6030e41c1ee9063dd5f"
+    },
+    "sem_Book_b1611143b4da5c783143cfc9128d0843": {
+      "slot": 131,
+      "visual": false,
+      "base_geometry_sha256": "4bc45e5dfbaef95aa857b6142ae3c7bacd84126cf48972231327352c658c40c5"
+    },
+    "sem_Camera_25c02ff35176dd9b693204b85bb5df03": {
+      "slot": 136,
+      "visual": false,
+      "base_geometry_sha256": "42e55d529e3a574bdf71ec173fa10903835d763fbde5d41a3bb0e645f3b2a723"
+    },
+    "sem_Camera_fe669947912103aede650492e45fb14f": {
+      "slot": 137,
+      "visual": false,
+      "base_geometry_sha256": "7b1ed6b4eb0c7257e8ebf69b682069693eafe1eab9d3ed74b1b6149037778f17"
+    },
+    "sem_Candle_f3f153a48c4999da90b6eaaae2f0ee32": {
+      "slot": 138,
+      "visual": false,
+      "base_geometry_sha256": "462d58a01953a9190d66b33c75013e3cc2125457a138ce3286248e9535f8f127"
+    },
+    "sem_Cap_60104a0945f83b063f30fadefd6911f2": {
+      "slot": 139,
+      "visual": false,
+      "base_geometry_sha256": "af76ed6fbf60bc6838a9aea2c752a40b3c59599748995dbbbc65e88e57c660cc"
+    },
+    "sem_Cap_ed52d2c2a9c1b606cf9bbc203a5cff99": {
+      "slot": 140,
+      "visual": false,
+      "base_geometry_sha256": "efa3f5c80a89fa66a1647456b8515ed6e994c684a34c6ac56ac17d7bb2169e64"
+    },
+    "sem_Car_2f28e2bd754977da8cfac9da0ff28f62": {
+      "slot": 141,
+      "visual": false,
+      "base_geometry_sha256": "821731e225fdae2d185468c8ac71ccca2c5feaa63e863fdb9f8a09b096233f79"
+    },
+    "sem_Car_f9c2bc7b4ef896e7146ff63b4c7525d9": {
+      "slot": 142,
+      "visual": false,
+      "base_geometry_sha256": "e5438c80cb7e141fb63cfe41cf362c0c94f3d25445516a075a5a1a0317031a64"
+    },
+    "sem_CerealBox_45628e5fceff8eda39f3410d5f76299b": {
+      "slot": 143,
+      "visual": false,
+      "base_geometry_sha256": "224151a715dc4a35c9c3dcb04aecd5311680a17664876889dbcd3f49421fa807"
+    },
+    "sem_DrinkingUtensil_414772162ef70ec29109ad7f9c200d62": {
+      "slot": 150,
+      "visual": false,
+      "base_geometry_sha256": "e39232bd137bce7889688acede6760e38ca9875f8055c27f694761e9e2c756d6"
+    },
+    "sem_DrinkingUtensil_c51b79493419eccdc1584fff35347dc6": {
+      "slot": 152,
+      "visual": false,
+      "base_geometry_sha256": "1e9e30a9b1eced164879a37a5f5f672a5a5876ae95978b463c73f2b9f5866c29"
+    },
+    "sem_Flashlight_6182be9b916ade25dd25a522583661aa": {
+      "slot": 153,
+      "visual": false,
+      "base_geometry_sha256": "80fb9d451e279612cbd9d4b9384a4a9ef1a5dd9dfacfb385bfec5cddb0e039ea"
+    },
+    "sem_Flashlight_fbb6a1fb01f08eb1575f032b182448e5": {
+      "slot": 155,
+      "visual": false,
+      "base_geometry_sha256": "0b881dac4d79bda726728772ff711c24831e8091c3bd1f19e7f37d3b1bcde39d"
+    },
+    "sem_Hammer_5d4da30b8c0eaae46d7014c7d6ce68fc": {
+      "slot": 156,
+      "visual": false,
+      "base_geometry_sha256": "4753403e6e00fa9c17136731560aaf8c55d87f258a2683e5ae20bf5fb2304975"
+    },
+    "sem_Headphones_2b28e2a5080101d245af43a64155c221": {
+      "slot": 157,
+      "visual": false,
+      "base_geometry_sha256": "ea2a09f5e75abd3489e1e4449460b1b3401c334a748351120b2371b19d45d353"
+    },
+    "sem_Headphones_937cdf200b33bdfd1aec2282dd8bc87a": {
+      "slot": 158,
+      "visual": false,
+      "base_geometry_sha256": "2d64e0610483dd6d1071ebacf1fdd97238f2669646267f3ce173d513d5365744"
+    },
+    "sem_Headphones_98eb96633935d994c38ed9bce4ed5d0f": {
+      "slot": 159,
+      "visual": false,
+      "base_geometry_sha256": "7831f9d56e1e83a94603e831b24e1db540baed56c03f9a68b96185aee71a7984"
+    },
+    "sem_Headphones_f46f30be3625300857dd908c302893fa": {
+      "slot": 160,
+      "visual": false,
+      "base_geometry_sha256": "4592a78dd6839129b64198604d71ef295c0c5a24eb4b1f7f2c193a88aee6be46"
+    },
+    "sem_Marker_a5ebdd190b3cc8f125f2fde927e4b52e": {
+      "slot": 162,
+      "visual": false,
+      "base_geometry_sha256": "e50d7b89a12b1612f17084b5e06c49c46cf519ed90acfda6ef90740c62a089ae"
+    },
+    "sem_Pan_436e1ae9112384fbf4cc5d95933e54b": {
+      "slot": 165,
+      "visual": false,
+      "base_geometry_sha256": "df6a0fc4dbd65e3570965656cb1403e9c4aae52b214f193e62f098ca09177e5d"
+    },
+    "sem_Pan_c8b06a6cb1a910c38e43a810a63361f0": {
+      "slot": 166,
+      "visual": false,
+      "base_geometry_sha256": "ca3561ec0a7d904d1aa305fbc79653b05785967a51ed5aa47d4fe3682d4640be"
+    },
+    "sem_Pan_d9560bfc0c051109f54e1b6f41fdd78a": {
+      "slot": 167,
+      "visual": false,
+      "base_geometry_sha256": "ee3ef208d45b1e26ebff168f863ea1064514354c0a1c4569d48dc50026be64d6"
+    },
+    "sem_PillBottle_81bbf3134d1ca27a58449bd132e3a3fe": {
+      "slot": 174,
+      "visual": false,
+      "base_geometry_sha256": "e2c7cc4560a784ab1bedd4dd4089bb804870a37e67acd5241bff7a7d75d8b9b8"
+    },
+    "sem_PillBottle_c02a6e68b14b86f2b4f9bce692e6278d": {
+      "slot": 175,
+      "visual": true,
+      "base_geometry_sha256": "6a91200a9efbd4e17d8e8655421afd22e3d4c22ad21a96a9ae561d25b0760d8d",
+      "pla_g": 84.99
+    },
+    "sem_Plate_17e958fa60740e4c3c143af07c12991a": {
+      "slot": 176,
+      "visual": true,
+      "base_geometry_sha256": "1eba9da29413e05e3c53db1a9ebd3c01162a4799a3b4285fdce035cbb1a25ea9",
+      "pla_g": 286.38
+    },
+    "sem_Plate_6372c4d2e046d0fd7d3aa3bae1f7b494": {
+      "slot": 177,
+      "visual": true,
+      "base_geometry_sha256": "1c742f4c41920fe1ee19891a801ee79e10ebaded2284193527e93ade2afdc483",
+      "pla_g": 244.48
+    },
+    "sem_Plate_9969f6178dcd67101c75d484f9069623": {
+      "slot": 178,
+      "visual": true,
+      "base_geometry_sha256": "8d6327959fdea64daca7968c34836fb20624972231078ec9142a32eefed077ee",
+      "pla_g": 148.63
+    },
+    "sem_Radio_7d1f7561729128f41f8d5edb17ddb332": {
+      "slot": 180,
+      "visual": false,
+      "base_geometry_sha256": "2374c94869f916b3c6c13c1f4f480ecaa5034a98d188022c03f7aef8a0e07e9b"
+    },
+    "sem_Radio_bcd74bede1defe392b67f63784d6db5b": {
+      "slot": 181,
+      "visual": false,
+      "base_geometry_sha256": "c63f8b6b0d2e692e7c1e43a785984e4b16032e4ba416a91e34204deed8822d8a"
+    },
+    "sem_Stapler_4dbb5a6cd26d13067964ba700cd97f5": {
+      "slot": 183,
+      "visual": false,
+      "base_geometry_sha256": "61983eb0d3452ed97b939c209bbf736f98e2c3e70f2047427d07c423f064f1fd"
+    },
+    "sem_Stapler_988004d506b3b75e5e40cf2ee4f6ead": {
+      "slot": 184,
+      "visual": false,
+      "base_geometry_sha256": "a2fa468cc64eee84453b040a7e2024d01a8771ee77d4b5f7da9fdd9cfc9fe71f"
+    },
+    "sem_TapeDispenser_844516b6fe304dafe36f6f37ca7926": {
+      "slot": 186,
+      "visual": false,
+      "base_geometry_sha256": "932ecea81f8b513f4bd6c907fb809b8c784e2520ed6eae21313067a85c3a8c68"
+    },
+    "sem_TapeMeasure_8f0a948bdcf8a65d43a73aba20837492": {
+      "slot": 187,
+      "visual": false,
+      "base_geometry_sha256": "934bf68638d630c11d2200d55f5f9880b6ea4546402a04ae3b8a8df287cf7dd0"
+    },
+    "sem_Teapot_3d2cafbf9a6a2da44212ff51b27f0221": {
+      "slot": 188,
+      "visual": false,
+      "base_geometry_sha256": "11bfdd112f52975a147e0d349e782f4d2411c99f7aea152f01f66a25a8ff8fac"
+    },
+    "sem_Teapot_5a471458da447600fea9cf313bd7758b": {
+      "slot": 189,
+      "visual": false,
+      "base_geometry_sha256": "474d60f214874afd7e0ed2dbc4604e12a4aa9ed9a4f17a9dd4e0dbfa28ef9f77"
+    },
+    "sem_Teapot_93c6553dc3f2ad11012cc02986a86c3": {
+      "slot": 190,
+      "visual": false,
+      "base_geometry_sha256": "8de96f0d8b9c8bda5accd65beb5c3dae4598ed01722a0e18469625ee99aa056c"
+    },
+    "sem_Teapot_c7a70db33a8c900dab5b523beb03efcd": {
+      "slot": 191,
+      "visual": false,
+      "base_geometry_sha256": "4ff22e3bb8a6b51955adf92baf1c0852728f69bfa9ca7c884ad7fc342593918a"
+    },
+    "sem_ToiletPaper_6658857ea89df65ea35a7666f0cfa5bb": {
+      "slot": 193,
+      "visual": false,
+      "base_geometry_sha256": "340814d8f07254d7b2d707f6410224fd1a42dcdf64ec2e10dc01a8f3305c79c8"
+    },
+    "sem_Truck_5502f76ce18c9059578b14cd14f51f45": {
+      "slot": 194,
+      "visual": false,
+      "base_geometry_sha256": "e7605d128f9d8c87f6e4d57db8320c1e0f163c616d987b79f5dba2db009df77a"
+    },
+    "sem_Vase_1a8f9295b44b48895e8c5748ca5ef3ea": {
+      "slot": 195,
+      "visual": false,
+      "base_geometry_sha256": "5bd0607a81c9e0fb2a0fd63c613c003ee2f03bf4a9f05661f09639948207caf7"
+    },
+    "sem_VideoGameController_1046b3d5a381a8902e5ae31c6c631a39": {
+      "slot": 196,
+      "visual": false,
+      "base_geometry_sha256": "ada537b632541aa3c8943fb9a4410ab88964e23e3b53ce46538ffdbef43f82ff"
+    },
+    "sem_VideoGameController_a0b126315ac274ba040aed0c3e87e91": {
+      "slot": 198,
+      "visual": false,
+      "base_geometry_sha256": "23891c007cf3a95b2b2568dd89585edb85cfd3ba288a8d4b7dc0875c711ee53c"
+    }
+  },
+  "repairs_sha256": "6ed4a17f9d8dc110a2b4ab3d6199d4c391887337bb18db281a2c35b91ae16b5f",
+  "base_token_sha256": "17c0877ba655d1e336dd67ff708dad594938e8aa9d3526e91ea607c1bbb89eff",
+  "base_geometries_sha256": "6f559a7082acd3faa38e24c46a607bdb6628beec4c82802071dd3c66a725ccd7"
+}

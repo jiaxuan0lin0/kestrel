@@ -11,17 +11,18 @@ plain vs layernorm vs residual, core/rl/model/heads.py), logged with the losses:
 - ``weight_rms/<role>_layer<i>``: the rms entry of each Linear weight of the head after the update (the big net's late
   sensitivity growth is the product of these layers' growth, bignet_plateau REPORT section 5.4);
 - ``lstm_gate_low/<role>_input`` / ``_forget`` / ``_output`` (12-20) and ``lstm_gate_high/...`` (12-25): per recurrent role
-  the share of its LSTM's input, forget and output gate elements below 0.05 (sigmoid(z) < 0.05, the definition of
+  the share of its LSTM's (all its LSTMs') input, forget and output gate elements below 0.05 (sigmoid(z) < 0.05, the definition of
   logs/analysis/bignet_plateau_20261220/scripts/lstm_probe.py) and above 0.95 over the valid steps of the update's first
-  sequence forward - the first minibatch of the first epoch, the rollout's own parameters on the rollout's data. The logits
+  sequence forward - the first minibatch of the first epoch (all its parts under agent.micro_batches), the rollout's own
+  parameters on the rollout's data. The logits
   z = W_ih x_t + W_hh h_{t-1} + b come from that forward's own LSTM input, starting memory and output sequence, one
   matrix product per gate after the forward;
 - ``lstm_logit_mean/<role>_<gate>`` / ``lstm_logit_rms/<role>_<gate>`` (12-25): the mean and the rms of the same z;
 - ``lstm_cell_saturated/<role>`` (12-25): over the same elements the share with |tanh(c)| > 0.99, read off the output:
   tanh(c) = h / sigmoid(z_o).
 
-Device sums only (a forward hook per ELU input, one foreach norm per optimizer step, one gate count per recurrent role and
-update); they ride the KL's reduction and its single host read (KestrelPPO._update_policy): no collective and no host read of their own. The KL over the
+Device sums only (a forward hook per ELU input, one foreach norm per optimizer step, one gate count per LSTM and update);
+they ride the KL's reduction and its single host read (KestrelPPO._update_policy): no collective and no host read of their own. The KL over the
 squared rate (``kl_per_lr2``, the KL-adaptive schedule's sensitivity) comes from the epoch schedule's own host values
 (KestrelPPO._schedule_epoch)."""
 
@@ -34,6 +35,7 @@ from torch import nn
 from torch.nn import functional
 
 from .model.heads import activation_inputs
+from .model.recurrent import memories
 
 SATURATION_Z = -3.0
 ROLES = ("actor", "critic")
@@ -63,12 +65,13 @@ class UpdateDiagnostics:
         self._root_sizes = torch.tensor([weight.numel() for role in ROLES for weight in self.weights[role]],
                                         dtype=torch.float64, device=self.device).sqrt()
         self.models = models
-        # The recurrent roles (a fixed set of the configuration: the same layout on every rank).
-        self.lstms = {role: models[role].lstm for role in ROLES
-                      if isinstance(getattr(models[role], "lstm", None), nn.LSTM)}
-        self._handles = []
+        # The recurrent roles' LSTMs, one or one per entity token (a fixed set of the configuration: the same layout on every
+        # rank); a role's gate statistics are over all its LSTMs.
+        self.lstms = {role: memories(models[role]) for role in ROLES if memories(models[role])}
+        self._handles, self._gate_handles = [], {}
 
-    def begin(self, optimizer, returns: torch.Tensor, values: torch.Tensor) -> None:
+    def begin(self, optimizer, returns: torch.Tensor, values: torch.Tensor, parts: int = 1) -> None:
+        """``parts``: the forward passes of a minibatch."""
         returns, error = returns.detach().double(), (returns - values).detach().double()
         self.samples = returns.numel()
         self.moments = torch.stack((returns.sum(), returns.square().sum(), error.sum(), error.square().sum()))
@@ -79,18 +82,20 @@ class UpdateDiagnostics:
         self.cells_saturated = torch.zeros(len(self.lstms), dtype=torch.float64, device=self.device)
         self.gates_counted = torch.zeros(len(self.lstms), dtype=torch.float64, device=self.device)
         self.steps = 0
-        self._gate_pending, self._gate_masks = set(self.lstms), {}
+        # Per LSTM the forward passes still to be counted.
+        self._gate_pending = {role: dict.fromkeys(lstms, parts) for role, lstms in self.lstms.items()}
+        self._gate_masks, self._gate_handles = {}, {}
         modules = [module for role in ROLES for module in self.inputs[role]]
         self._handles = [module.register_forward_hook(self._activation_hook(index)) for index, module in enumerate(modules)]
         self._handles.append(optimizer.register_step_pre_hook(self._gradient_hook))
-        for index, (role, lstm) in enumerate(self.lstms.items()):
+        for index, (role, lstms) in enumerate(self.lstms.items()):
             self._handles.append(self.models[role].register_forward_pre_hook(self._masks_hook(role), with_kwargs=True))
-            self._handles.append(lstm.register_forward_hook(self._gate_hook(role, index)))
+            self._gate_handles |= {lstm: lstm.register_forward_hook(self._gate_hook(role, index)) for lstm in lstms}
 
     def end(self) -> None:
-        for handle in self._handles:
+        for handle in (*self._handles, *self._gate_handles.values()):
             handle.remove()
-        self._handles = []
+        self._handles, self._gate_handles = [], {}
 
     def _activation_hook(self, index: int):
         def hook(module, args, output):
@@ -99,20 +104,22 @@ class UpdateDiagnostics:
         return hook
 
     def _masks_hook(self, role: str):
-        """The role's sequence masks (steps, trajectories) of a PPO minibatch forward, for its LSTM's gate count."""
+        """The role's sequence masks (steps, trajectories) of a PPO minibatch forward, for its LSTMs' gate count."""
         def hook(module, args, kwargs):
-            if role in self._gate_pending:
+            if any(self._gate_pending[role].values()):
                 self._gate_masks[role] = kwargs.get("masks", args[1] if len(args) > 1 else None)
         return hook
 
     def _gate_hook(self, role: str, index: int):
-        """The gates' and the cells' sums over the valid steps of the role's first sequence forward in the update:
+        """The gates' and the cells' sums over the valid steps of an LSTM's first sequence forward in the update:
         z = W_ih x_t + W_hh h_{t-1} + b with h_{t-1} the starting memory, then the LSTM's own outputs."""
         def hook(module, args, output):
-            masks = self._gate_masks.pop(role, None)
-            if masks is None or role not in self._gate_pending or tuple(args[0].shape[:2]) != tuple(masks.shape):
+            masks = self._gate_masks.get(role)
+            if masks is None or not self._gate_pending[role][module] or tuple(args[0].shape[:2]) != tuple(masks.shape):
                 return
-            self._gate_pending.discard(role)
+            self._gate_pending[role][module] -= 1
+            if not self._gate_pending[role][module]:
+                self._gate_handles.pop(module).remove()              # the update's other sequences are not shown to it
             hidden = module.hidden_size
             with torch.no_grad():
                 inputs, outputs = args[0].detach(), output[0].detach()

@@ -26,7 +26,7 @@ from .dataset import load_shape_dataset
 from .model import LocalField, SdfDecoder, ShapeEncoder
 from .training import SHAPE_CHECKPOINT_SCHEMA, _Data, _SdfModel, evaluate, random_rotations, turn_points
 
-FROZEN_ENCODER_SCHEMA = "kestrel.frozen_shape_encoder/v3"
+FROZEN_ENCODER_SCHEMA = "frozen_shape_encoder/v3"
 ORIGIN_RULE = "surface_centroid_mean_of_the_2048_furthest_point_samples"
 """The origin of every encoded frame, stated in the encoder file and in the tables made with it."""
 

@@ -277,7 +277,7 @@ class SettledWrapReset(ResetScene):
             completed = env.reset_buf[env_ids] & (env.episode_length_buf[env_ids] > 0)
             slots = self._episode_target_slot[env_ids]
             valid = completed & self._target_outcome_ready[env_ids] & (slots >= 0) & self._monitor_counts(env_ids)
-            success = env.termination_manager.get_term("success")[env_ids].to(torch.float64)
+            success = self._episode_success(env, env_ids).to(torch.float64)
             wrap = self.contact_start[env_ids]
             # The monitor decays at every reset with a candidate.
             self._start_monitor.mul_(self._start_monitor_decay)

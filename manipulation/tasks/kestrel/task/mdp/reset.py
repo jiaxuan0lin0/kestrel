@@ -1,6 +1,6 @@
 """The FR3 arm starts from the arm start table (core/mdp/arm_reset.py, near or hover), the ladder target sampler
-(core/mdp/reset.LadderTargetSampling), each episode's ladder start (task_state.start_ladder) and the continuation pool's
-reset plan."""
+(core/mdp/reset.LadderTargetSampling), the goal pose of each episode's object (course/goal_pose.py), its ladder start
+(task_state.start_ladder) and the continuation pool's reset plan."""
 from __future__ import annotations
 from typing import TYPE_CHECKING
 import torch
@@ -15,8 +15,10 @@ from ...core.scene.pad_stiffness import pad_stiffness_event
 from ...core.scene.pd_gains import pd_gain_event
 from ...core.newton.solver_health import SolverHealthEvent, faulted
 from ...core.sensing.contact_sensing import request_contact_forces
+from ...core.mdp.object_shape import policy_shape_table
 from ...core.mdp.reset import OBJECT_YAW_RANGE_RAD, LadderTargetSampling
 from ...core.task_state.tracker import get_task_state
+from ..course.goal_pose import GoalSampler
 from ..course.ladder import START_SOURCE_NATIVE_HOVER, START_SOURCE_NATIVE_NEAR, START_SOURCE_POOL
 
 if TYPE_CHECKING:
@@ -29,15 +31,18 @@ class KestrelReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrapReset)
     at its palm's IK solution - or a hover start - the object in a hover cell, the arm at a drawn hover palm pose (else
     home). The targets are drawn by the ladder target sampler (LadderTargetSampling: the ended episodes' ladder
     snapshot, queued at the reset - _record_target_outcomes, before any write - and applied at the update boundary).
-    After the last physics write every reset episode starts its ladder (task_state.start_ladder: h = h0 = the start's
-    top row from the simulator's forward kinematics, the rows up to it passed unpaid, the current row's tensors, a new
-    target height H; the ended episode's snapshot ``ladder.ended_*`` stays until the next event); the continuation pool
+    After the last physics write every reset episode draws its object's goal pose around the arm's start posture (``goals``)
+    and starts its ladder (task_state.start_ladder: h = h0 = the start's
+    top row from the simulator's forward kinematics, the rows up to it passed unpaid, the current row's tensors, the goal in
+    the world; the ended episode's snapshot ``ladder.ended_*`` stays until the next event); the continuation pool
     plans which of them it restores (its restore rebinds those after
     its own write)."""
 
     def _init_stage(self, cfg, env, targets, dtype):
         super()._init_stage(cfg, env, targets, dtype)
         self.continuation_pool = None
+        self.goals = GoalSampler(self.arm_kinematics.chain, self._fixed_base_joint_columns, self._object_catalog,
+                                 policy_shape_table(env).centroid_m, env.scene.env_origins, self._table_surface_height_m)
 
     def _near_capable_slots(self) -> torch.Tensor:
         """The unified start pool's near items: the slots with a pair usable in some physics bin (the arm start table's
@@ -60,6 +65,10 @@ class KestrelReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrapReset)
         native = get_task_state(self._env).ladder.ended_source[env_ids] != START_SOURCE_POOL
         return native & ~faulted(self._env, env_ids)
 
+    def _episode_success(self, env: ManagerBasedEnv, env_ids: torch.Tensor) -> torch.Tensor:
+        """The first goal reached, however the episode ended on the way to a later one (the success termination is the
+        last goal reached)."""
+        return get_task_state(env).ladder.ended_final[env_ids]
 
     def _after_write(
         self, env: ManagerBasedEnv, env_ids: torch.Tensor, start: ResetStart
@@ -68,6 +77,11 @@ class KestrelReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrapReset)
         # link8's height at the reference grasp z_grasp (core/mdp/arm_reset.py; the lift's rise diagnostic,
         # lift.LiftState), every episode; a continuation-pool restore replaces it with the stored one's.
         tracker.lift.grasp_height[env_ids] = start.grasp_height
+        # The goal of the native start; a continuation-pool restore replaces it with the stored episode's.
+        self.goals.draw(env_ids, self._robot.data.joint_pos.torch, self._robot.data.root_link_pose_w.torch,
+                        self._object.data.root_link_pose_w.torch, tracker.final_target_palm_position_object,
+                        tracker.final_target_palm_quaternion_object, tracker.object_up_axis_object,
+                        tracker.lift.goal_pose)
         replay = self.continuation_pool
         if replay is not None:
             replay.plan_reset(env_ids, self._target_ids[start.slots])

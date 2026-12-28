@@ -1,6 +1,6 @@
 """The final stage split into bands 11 and 12 (SPEC_final_split, 11-23; user: "最终阶段拆成两步，先在任意高度用最终抓姿保持住，再要求
 H ±1 cm"; the ladder's bands since 11-25): the per-tick qualification's edges (the user 12-11; torch steps and the fused
-kernel bit for bit; row 12's band on the object's height around its target, PLAN_D addendum B; the object ring's
+kernel bit for bit; row 12's band on the object's way to its goal; the object ring's
 10.000 / 10.001 mm and its invalidation), bands 11 and 12's binding (band 10's limits, the from-band-8 hand shaping)."""
 from __future__ import annotations
 
@@ -13,24 +13,24 @@ from manipulation.tasks.kestrel.task.course.ladder import (
     FINAL_STAGE_TICK, FINAL_STRICT_TICK, TICKS_PER_LEVEL)
 from manipulation.tasks.kestrel.task.course.lift import LiftState
 from manipulation.tasks.kestrel.task.course.ladder import ladder_layout
-from manipulation.tasks.kestrel.task.state.centroid_height import CentroidHeight
+from manipulation.tasks.kestrel.task.state.goal_distance import GoalErrors
 from manipulation.tasks.kestrel.task.state.task_state import (KestrelTaskState,
                                                                KestrelTaskStateCfg,
                                                                course_tolerance_bounds)
 from tests.kestrel.task import tick_records
-from tests.kestrel.task.ladder_helpers import bind_level, lift_band
+from tests.kestrel.task.ladder_helpers import bind_level, goal_band, lift_band, shifted
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="The fused kernels run on CUDA.")
 BODIES, PALM, LINK8 = 5, 3, 1
 LEVEL_11, LEVEL_12 = FINAL_STAGE_TICK / TICKS_PER_LEVEL, FINAL_STRICT_TICK / TICKS_PER_LEVEL
 GRASP, RISE = 0.20, 0.05                        # link8's z_grasp and dH
-TARGET = 0.85                                   # the object's height target [m] (world z)
+TARGET = 0.85                                   # the height of the object's goal [m] (world z)
 # The qualification scenarios, one environment each (_scenario): the object steady at its target from tick 0 (the
 # ring full from tick 48), the grasp held from tick 4; the control intervals ending at ticks 51, 55, ..., 75 (7) qualify
 # unless the scenario breaks them.
 SCENARIOS = ("steady", "s2_break", "table_touch", "object_rests", "moves_10mm", "moves_10p001mm", "object_nan",
-             "height_miss", "strict_steady", "strict_grasp_miss", "safety")
-STRICT = ("height_miss", "strict_steady", "strict_grasp_miss")
+             "goal_miss", "strict_steady", "strict_grasp_miss", "safety")
+STRICT = ("goal_miss", "strict_steady", "strict_grasp_miss")
 TICKS = 76
 BREAK = 60                                      # the tick a scenario breaks (the interval 60 .. 63)
 
@@ -44,11 +44,10 @@ def _scenario_tracker(device, fused):
     lift = LiftState(n, device, 1.0 / 240.0, hold_steps=48, carry_ticks=12, control_ticks=4)
     strict = torch.tensor([name in STRICT for name in SCENARIOS], device=device)
     lift_band(lift, slice(None), torch.ones(n, dtype=torch.bool, device=device), strict)
-    lift.step_rise.fill_(RISE)
     lift.grasp_height.fill_(GRASP)
-    lift.height_target.fill_(TARGET)
-    # Row 12's band 1.5 cm: the object 1.6 cm off its target misses it (row 11's 5 cm would not).
-    lift.height_target[SCENARIOS.index("height_miss")] = TARGET - 0.016
+    lift.goal_pose_w[:, 2] = TARGET
+    # Row 12's band 2 cm: the object 2.1 cm off its goal misses it (row 11's 29.6 cm would not).
+    lift.goal_pose_w[SCENARIOS.index("goal_miss"), 2] = TARGET - 0.021
     lift.reference_quat[:, 3] = 1.0
     t.lift = lift
     t.lifecycle = SimpleNamespace()
@@ -60,7 +59,7 @@ def _scenario_tracker(device, fused):
                                                     root_link_pose_w=SimpleNamespace(torch=None)))
     t._env = SimpleNamespace(scene=SimpleNamespace(env_origins=None),
                              cfg=SimpleNamespace(sim=SimpleNamespace(gravity=(0.0, 0.0, -9.81))))
-    # The lift windows' rows (layout R): row 11 (its 5 cm / airborne palm band) or the strict row 12; the window grasp's
+    # The lift windows' rows (layout T): row 11 (its wide goal tolerances) or the strict row 12; the window grasp's
     # errors zero (inside every band: the grasp follows final_pose).
     bounds = course_tolerance_bounds(KestrelTaskStateCfg())
     layout = ladder_layout("T", bounds)
@@ -70,7 +69,7 @@ def _scenario_tracker(device, fused):
                  "target_node_angle_max_rad"):
         setattr(t, name, torch.zeros(n, device=device))
     # The object's surface centroid is its recorded origin.
-    t._fixed_centroid_height = CentroidHeight(torch.zeros(n, dtype=torch.int32, device=device), torch.zeros(1, 3, device=device))
+    t._fixed_goal_errors = GoalErrors(torch.zeros(n, dtype=torch.int32, device=device), torch.zeros(1, 3, device=device))
     return t
 
 
@@ -145,7 +144,7 @@ def test_the_qualifications_edges_in_the_torch_steps_and_the_fused_kernel():
     12-11 qualification): one tick without S2 (no condition since 12-02) or with the object resting on the table (table
     support since 11-28) breaks nothing; one tick with the hand side on the table, outside row 12's final bands or not
     running fails its interval; the object root's horizontal moves change nothing (no steadiness since the user's 12-11
-    night); row 12 needs 1.5 cm."""
+    night); row 12 needs 2 cm."""
     device = "cuda"
     reference, fused = _scenario_tracker(device, False), _scenario_tracker(device, True)
     intervals = torch.zeros(len(SCENARIOS), dtype=torch.long, device=device)
@@ -164,7 +163,7 @@ def test_the_qualifications_edges_in_the_torch_steps_and_the_fused_kernel():
     # The run from tick 4 (the grasp held): its 18 intervals count from the first; a moving or non-finite root (x)
     # changes nothing since the user removed the steadiness (12-11 night).
     assert verdict == {"steady": 18, "s2_break": 18, "table_touch": 17, "object_rests": 18, "moves_10mm": 18,
-                       "moves_10p001mm": 18, "object_nan": 18, "height_miss": 0, "strict_steady": 18,
+                       "moves_10p001mm": 18, "object_nan": 17, "goal_miss": 0, "strict_steady": 18,
                        "strict_grasp_miss": 17, "safety": 17}
 
 
@@ -174,7 +173,6 @@ def test_the_qualification_starts_at_the_tick_after_the_boundary_that_confirmed_
     tick, so the next boundary's interval qualifies (row 11's first count) and every one after it."""
     state = LiftState(1, "cpu", 1 / 240, hold_steps=48, carry_ticks=12, control_ticks=4)
     lift_band(state, slice(None), torch.tensor([False]), torch.tensor([False]))
-    state.step_rise[:] = RISE
     state.grasp_height[:] = GRASP
     b = lambda value: torch.tensor([value])  # noqa: E731
     f = lambda value: torch.tensor([value], dtype=torch.float32)  # noqa: E731
@@ -182,8 +180,8 @@ def test_the_qualification_starts_at_the_tick_after_the_boundary_that_confirmed_
     def control_step():
         for k in range(4):
             state.update(final_grasp_held=b(True), window_grasp_held=b(True),
-                         window_height_band=f(0.05), hand_off_table=b(True), possession=b(True),
-                         running=b(True), base_height=f(GRASP + 0.02), object_height=f(0.02),
+                         window_goal_band=goal_band(0.05), hand_off_table=b(True), possession=b(True),
+                         running=b(True), base_height=f(GRASP + 0.02), goal_error=shifted(f(0.02)),
                          base_quat=torch.tensor([[0.0, 0.0, 0.0, 1.0]]),
                          object_table_contact=b(False),
                          table_force_n=f(0.0), weight_n=f(1.0), hand_object_force_n=f(1.0),
@@ -194,7 +192,8 @@ def test_the_qualification_starts_at_the_tick_after_the_boundary_that_confirmed_
         assert state.hold_ticks.item() == 0 and not state.interval_hold.item()
     # The boundary that confirms B10: row 11 bound, the lift started.
     state.active[:] = True
-    state.start_lift(b(True), f(0.02), torch.tensor([[0.0, 0.0, 0.0, 1.0]]))
+    state.start_lift(b(True), torch.tensor([[0.0, 0.0, 0.0, 1.0]]))
+    state.start_goal(b(True), shifted(f(0.02)))
     for count in range(1, 4):
         control_step()
         assert state.hold_ticks.item() == 4 * count and state.interval_hold.item()
@@ -206,9 +205,9 @@ def test_the_tracker_binding_of_rows_10_to_12():
     t = tracker(3)
     bind_level(t, slice(None), torch.tensor([1.0, LEVEL_11, LEVEL_12]))
     assert t.lift.active.tolist() == [False, True, True] and t.lift.strict.tolist() == [False, False, True]
-    # Layout T's rows "B10", "11", "12" (k 22, 23, 28); the lift and strict rows read the final hold's (the final)
+    # Layout T's rows "B10", "11", "12" (k 22, 23, 32); the lift and strict rows read the final hold's (the final)
     # bands - the pads' angle band 25 deg - and the finger part (the shape flag).
-    assert t.episode_course_level.tolist() == [22, 23, 28]
+    assert t.episode_course_level.tolist() == [22, 23, 32]
     assert t.episode_shape.tolist() == [True] * 3
     for band in (t.episode_position_tolerance_m, t.episode_rotation_tolerance_rad, t.episode_node_position_tolerance_m,
                  t.episode_node_rotation_tolerance_rad):

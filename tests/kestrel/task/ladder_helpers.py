@@ -6,14 +6,13 @@ from manipulation.tasks.kestrel.task.course.ladder import FINAL_STAGE_TICK, TICK
 
 
 def bind_row(tracker, ids, k) -> None:
-    """Bind ``tracker``'s environments ``ids`` at row id ``k`` (rows 1 .. k - 1 confirmed, nothing paid) and draw their
-    rise, as a restore at donor h = k - 1 would."""
+    """Bind ``tracker``'s environments ``ids`` at row id ``k`` (rows 1 .. k - 1 confirmed, nothing paid), as a restore at
+    donor h = k - 1 would."""
     rows = torch.arange(len(tracker.ladder.h))[ids]
     row = torch.as_tensor(k, dtype=torch.long).to(tracker.ladder.h.device).expand(len(rows))
     tracker.ladder.h[rows] = row - 1
     tracker.ladder.h0[rows] = row - 1
     tracker.bind_row(rows)
-    tracker.lift.draw_rise(rows)
 
 
 def row_of_level(level, layout) -> torch.Tensor:
@@ -35,7 +34,17 @@ def bind_level(tracker, ids, level) -> None:
 
 
 def lift_band(lift, ids, active, strict=None) -> None:
-    """The lift state's row flags (the lift / strict rows: ``active``; the strict row: ``strict``) and a drawn rise."""
+    """The lift state's row flags (the lift / strict rows: ``active``; the strict row: ``strict``)."""
     lift.active[ids] = active
     lift.strict[ids] = False if strict is None else strict
-    lift.draw_rise(ids)
+
+
+def shifted(gap, turn=0.0) -> torch.Tensor:
+    """LiftState.update's ``goal_error`` (N, 2) of an object ``gap`` (N,) [m] off its goal along one axis and ``turn`` [rad]
+    off its orientation."""
+    return torch.stack((gap.abs(), torch.as_tensor(turn, dtype=gap.dtype, device=gap.device).expand_as(gap)), -1)
+
+
+def goal_band(position, rotation=float("inf"), n=1) -> torch.Tensor:
+    """LiftState.update's ``window_goal_band`` (N, 2): ``position`` [m] and ``rotation`` [rad] in every environment."""
+    return torch.tensor([position, rotation], dtype=torch.float32).expand(n, 2)

@@ -2,7 +2,8 @@
 
 A gate q = sigmoid(z) near 0 hardly moves whatever the loss wants, so the gradient at z does not tell "right to be shut" from
 "cannot open". The gradient at the gate's value does: D = dL/dq, with L the loss of PPO's backward pass. Every
-``interval``-th update, in the first minibatch of the first epoch, a hook on nn.LSTM's output takes dL/dh_t as the backward
+``interval``-th update, in the first minibatch of the first epoch (in all its parts under agent.micro_batches: L is the whole
+minibatch's loss there too), a hook on nn.LSTM's output takes dL/dh_t as the backward
 pass hands it over and runs the cell's adjoint back through the window, hbar and cbar with the later steps' parts:
 
     hbar_t = dL/dh_t + W_hh^T dL/dz_{t+1},    cbar_t = f_{t+1} cbar_{t+1} + hbar_t o_t (1 - tanh(c_t)^2)
@@ -23,6 +24,7 @@ from torch import nn
 
 from ..kernels.launch import KernelLaunch
 from .gate_need_files import COUNTS, DEEP, GATES, OPEN, ROLES, SHUT
+from .model.recurrent import memories
 
 wp.init()
 wp.set_module_options({"enable_backward": False})
@@ -90,38 +92,44 @@ def _adjoint(t: int, units: int, start: wp.array2d(dtype=wp.float32), cells: wp.
 
 
 class GateNeedLog:
-    """``begin()`` before an update's epochs, ``end()`` after them, ``finish(distributed)`` on every rank after ``end``,
+    """``begin(parts)`` before an update's epochs, ``end()`` after them, ``finish(distributed)`` on every rank after ``end``,
     ``take()`` on the rank that writes. ``update`` is the number of the next update; the runner sets it when training
     starts."""
 
     def __init__(self, models: dict[str, nn.Module], interval: int, device) -> None:
         if type(interval) is not int or interval < 1:
             raise ValueError(f"The gate-need log's interval must be a positive integer; got {interval!r}")
-        self.models = {role: models[role] for role in ROLES if isinstance(getattr(models[role], "lstm", None), nn.LSTM)}
+        # A role's LSTMs, one or one per entity token; their units stand side by side in its arrays.
+        self.models = {role: models[role] for role in ROLES if memories(models[role])}
         if not self.models:
             raise ValueError("The gate-need log needs an actor or a critic with an nn.LSTM")
+        self.units = {role: sum(lstm.hidden_size for lstm in memories(model)) for role, model in self.models.items()}
         self.interval, self.device, self.update = interval, torch.device(device), 0
         self._cells, self._adjoint = KernelLaunch(_cells, self.device), KernelLaunch(_adjoint, self.device)
-        self._handles, self._masks, self._pending = [], {}, set()
+        self._handles, self._watching, self._masks, self._pending = [], {}, {}, {}
         self._sums: dict[str, torch.Tensor] | None = None
         self._reduced: torch.Tensor | None = None
 
-    def begin(self) -> None:
+    def begin(self, parts: int = 1) -> None:
+        """``parts``: the forward passes of a minibatch."""
         self._reduced = None
         if self.update % self.interval:
             return
         # Per role its valid steps, then FIELDS x gates x units: the same layout on every rank, whatever it measures.
-        self._sums = {role: torch.zeros(1 + len(FIELDS) * len(GATES) * model.lstm.hidden_size, dtype=torch.float64,
-                                        device=self.device) for role, model in self.models.items()}
-        self._pending = set(self.models)
+        self._sums = {role: torch.zeros(1 + len(FIELDS) * len(GATES) * units, dtype=torch.float64, device=self.device)
+                      for role, units in self.units.items()}
+        self._pending = {role: dict.fromkeys(memories(model), parts) for role, model in self.models.items()}
         for role, model in self.models.items():
-            self._handles += [model.register_forward_pre_hook(self._keep_masks(role), with_kwargs=True),
-                              model.lstm.register_forward_hook(self._watch(role))]
+            self._handles.append(model.register_forward_pre_hook(self._keep_masks(role), with_kwargs=True))
+            first = 0
+            for lstm in memories(model):
+                self._watching[lstm] = lstm.register_forward_hook(self._watch(role, first))
+                first += lstm.hidden_size
 
     def end(self) -> None:
-        for handle in self._handles:
+        for handle in (*self._handles, *self._watching.values()):
             handle.remove()
-        self._handles, self._masks, self._pending = [], {}, set()
+        self._handles, self._watching, self._masks, self._pending = [], {}, {}, {}
         self.update += 1
 
     def finish(self, distributed: bool) -> None:
@@ -137,8 +145,7 @@ class GateNeedLog:
             return None
         values, self._reduced = self._reduced.cpu().numpy(), None
         arrays, start = {}, 0
-        for role, model in self.models.items():
-            units = model.lstm.hidden_size
+        for role, units in self.units.items():
             stop = start + 1 + len(FIELDS) * len(GATES) * units
             steps, table = values[start], values[start + 1:stop].reshape(len(FIELDS), len(GATES), units)
             arrays[f"{role}_valid_steps"] = steps.astype("int64")
@@ -151,25 +158,27 @@ class GateNeedLog:
 
     def _keep_masks(self, role: str):
         def hook(module, args, kwargs):
-            if role in self._pending:
+            if any(self._pending[role].values()):
                 self._masks[role] = kwargs.get("masks", args[1] if len(args) > 1 else None)
         return hook
 
-    def _watch(self, role: str):
-        """On the first sequence forward that trains: the output's gradient, when the backward pass reaches it, goes to
-        ``_measure``."""
+    def _watch(self, role: str, first: int):
+        """On an LSTM's first sequence forward that trains: the output's gradient, when the backward pass reaches it, goes to
+        ``_measure``. ``first``: the LSTM's first unit in the role's arrays."""
         def hook(module, args, output):
-            masks, out = self._masks.pop(role, None), output[0]
-            if (role not in self._pending or masks is None or not out.requires_grad
+            masks, out = self._masks.get(role), output[0]
+            if (not self._pending[role][module] or masks is None or not out.requires_grad
                     or tuple(out.shape[:2]) != tuple(masks.shape)):
                 return
-            self._pending.discard(role)
+            self._pending[role][module] -= 1
+            if not self._pending[role][module]:
+                self._watching.pop(module).remove()                  # the update's other sequences are not shown to it
             features, (h0, c0), hidden = args[0].detach(), (value.detach() for value in args[1]), out.detach()
-            out.register_hook(lambda at_out: self._measure(role, features, h0[0], c0[0], hidden, masks, at_out))
+            out.register_hook(lambda at_out: self._measure(role, first, module, features, h0[0], c0[0], hidden, masks, at_out))
         return hook
 
     @torch.no_grad()
-    def _measure(self, role: str, features, h0, c0, hidden, masks, at_out) -> None:
+    def _measure(self, role: str, first: int, lstm: nn.LSTM, features, h0, c0, hidden, masks, at_out) -> None:
         steps, count, units = hidden.shape
         # The trajectories come lane by lane and a lane's lengths add up to ``steps``: how many steps lie before a trajectory
         # gives its lane (there are at most as many lanes as trajectories; the rows beyond stay empty).
@@ -177,17 +186,20 @@ class GateNeedLog:
         lane = (lengths.cumsum(0) - lengths) // steps
         need = torch.zeros(count, len(GATES) * units, dtype=torch.float32, device=hidden.device)
         counts, total = torch.zeros_like(need, dtype=torch.int32), torch.zeros_like(need[0], dtype=torch.float64)
-        for first in range(0, count, CHUNK):
-            part = slice(first, first + CHUNK)
-            sums = self._adjoint_sums(self.models[role].lstm, *(value[:, part].contiguous() for value in (
+        for start in range(0, count, CHUNK):
+            part = slice(start, start + CHUNK)
+            sums = self._adjoint_sums(lstm, *(value[:, part].contiguous() for value in (
                 features, hidden, masks.to(torch.bool), at_out)), h0[part].contiguous(), c0[part].contiguous())
             need.index_add_(0, lane[part], sums[0])
             counts.index_add_(0, lane[part], sums[1])
             total += sums[2].sum(0, dtype=torch.float64)
         shut = counts & 0xff
         table = (shut > 0, shut, (counts >> 8) & 0xff, counts >> 16, need, need.square())
-        self._sums[role][0] = lengths.sum()
-        torch.cat([*(value.sum(0, dtype=torch.float64) for value in table), total], out=self._sums[role][1:])
+        if first == 0:
+            self._sums[role][0] += lengths.sum()            # the same steps for every LSTM of the role
+        rows = self._sums[role][1:].view(len(FIELDS), len(GATES), self.units[role])
+        rows[..., first:first + units] += torch.stack([*(value.sum(0, dtype=torch.float64) for value in table), total]).view(
+            len(FIELDS), len(GATES), units)
 
     def _adjoint_sums(self, lstm, features, hidden, valid, at_out, h0, c0):
         """Per trajectory, gate and unit: the sum of D over the shut valid steps, the packed counts and the sum of q."""

@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import time
 from collections.abc import Callable
@@ -20,8 +21,10 @@ from .distributed_normalization import (
 )
 from .model.action_mapping import ACTION_LAYOUTS, action_layout_of_width
 from .model.model import LOG_STD_CAP
+from .model.recurrent import memories
+from .model.token_decay import TokenSquareDecay
 from .sapg import preserved_buffers
-from .sequence_storage import TruncatedRolloutStorage
+from .sequence_storage import TruncatedRolloutStorage, minibatch_parts
 from .update_diagnostics import UpdateDiagnostics
 from .value_normalization import ValueNormalization
 
@@ -232,16 +235,20 @@ class _BoundsLoss:
         self.base_dim = base_dim
         self.chain = None
         self.minibatches: list[torch.Tensor] = []
-        self._gradient_norms: torch.Tensor | None = None
-        self._probe = True
+        self._gradient_norms: list[torch.Tensor] = []
+        # The parts left of the update's first minibatch; the present part's share of its minibatch's rows
+        # (KestrelPPO._accumulated_update; whole minibatches: one part, 1).
+        self._probe = 1
+        self.minibatch_share = 1.0
         self._obs = self._masks = self._actions = None
 
     def bind(self, arm) -> None:
         """The environment's chain constants: the arm term's (command_chain.ArmChainConstants)."""
         self.chain = arm
 
-    def begin_update(self) -> None:
-        self._probe = True
+    def begin_update(self, parts: int = 1) -> None:
+        """``parts``: the parts of a minibatch, each with a forward and a backward pass of its own."""
+        self._probe = parts
 
     def observe(self, obs, masks) -> None:
         self._obs, self._masks = obs, masks
@@ -290,21 +297,21 @@ class _BoundsLoss:
         per_sample = terms[0] + terms[1]
         self.minibatches.append(torch.cat(readouts))
         if self._probe and mean.requires_grad:
-            self._probe = False
+            self._probe -= 1
             self._probe_gradients(mean, per_sample)
         return per_sample.reshape(mean.shape[:-1])
 
     def _probe_gradients(self, mean: torch.Tensor, per_sample: torch.Tensor) -> None:
         """The loss's gradient on mu now (its own small graph, kept for PPO's backward); PPO's whole gradient on mu
         at its backward (a hook): the surrogate's is the difference (no other actor-loss term reads the mean)."""
-        (bounds,) = torch.autograd.grad(per_sample.mean(), mean, retain_graph=True)
+        (bounds,) = torch.autograd.grad(per_sample.mean() * self.minibatch_share, mean, retain_graph=True)
         base = self.base_dim
 
         def norms(total: torch.Tensor) -> None:
             surrogate = total - bounds
-            self._gradient_norms = torch.stack((
+            self._gradient_norms.append(torch.stack((
                 bounds[..., :base].norm(), surrogate[..., :base].norm(),
-                bounds[..., base:].norm(), surrogate[..., base:].norm())).detach().to(torch.float64)
+                bounds[..., base:].norm(), surrogate[..., base:].norm())).detach().to(torch.float64))
 
         mean.register_hook(norms)
 
@@ -312,10 +319,9 @@ class _BoundsLoss:
         """This rank's means over the update's minibatches then the gradient norms (float64; cleared for the next)."""
         values = torch.stack(self.minibatches).to(torch.float64).mean(dim=0)
         self.minibatches = []
-        norms = self._gradient_norms
-        self._gradient_norms = None
-        if norms is None:
-            norms = values.new_zeros(4)
+        # The norm over a minibatch from its parts'.
+        norms = torch.stack(self._gradient_norms).square().sum(0).sqrt() if self._gradient_norms else values.new_zeros(4)
+        self._gradient_norms = []
         return torch.cat((values, norms))
 
     def metrics(self, values: list[float]) -> dict[str, float]:
@@ -603,6 +609,8 @@ class KestrelPPO(PPO):
     # sign-consistent parameter by about its rate per step, so a std at the actor's rate moved as fast as the mean's KL
     # allowed - faster on more GPUs (logs/analysis/kl_collapse_20261111).
     OPTIMIZER_GROUPS = ("actor", "critic", "std")
+    # agent.micro_batches (_accumulated_update): the parts of a minibatch whose gradients are accumulated; 1: rsl_rl's update.
+    micro_batches = 1
     # agent.actor_lstm_weight_decay / critic_lstm_weight_decay (configure_lstm_weight_decay, 12-10): a role with a decay
     # > 0 has its LSTM matrices in its own group actor_lstm / critic_lstm, appended after these three.
     lstm_weight_decay = {"actor": 0.0, "critic": 0.0}  # noqa: RUF012 - replaced, never mutated
@@ -635,6 +643,8 @@ class KestrelPPO(PPO):
     attention_square_decay = {}  # noqa: RUF012 - replaced, never mutated
     attention_square_decay_tensors = {}  # noqa: RUF012 - replaced, never mutated
     _attention_square_decays = {}  # noqa: RUF012 - replaced, never mutated
+    # agent.actor_token_square_decay / critic_token_square_decay (configure_token_square_decay), by role.
+    token_square_decay = {}  # noqa: RUF012 - replaced, never mutated
     # configure_std_rate_follows_actor: the std group steps at the actor's adaptive rate.
     _std_follows_actor = False
 
@@ -799,14 +809,19 @@ class KestrelPPO(PPO):
                 self._own_lstm_group(role, float(decay[role]))
         self.lstm_weight_decay = {role: float(value) for role, value in decay.items()}
 
+    def _lstm_matrices(self, role: str, setting: str) -> dict[str, torch.nn.Parameter]:
+        """The matrices weight_ih_l<k> and weight_hh_l<k> of a role's LSTM, or of all its LSTMs with one per entity token
+        (core/rl/model/recurrent.py), by their names in ``lstm``."""
+        model = {"actor": self.actor, "critic": self.critic}[role]
+        if not memories(model):
+            raise ValueError(f"{setting} needs a recurrent {role} (an nn.LSTM named lstm)")
+        return {name: param for name, param in model.lstm.named_parameters()
+                if name.rpartition(".")[2].startswith("weight_")}
+
     def _own_lstm_group(self, role: str, weight_decay: float) -> None:
-        """Move a role's LSTM matrices (lstm.weight_ih_l<k>, lstm.weight_hh_l<k>) from its optimizer group into their own
-        group <role>_lstm, appended last: the role's rate, the decoupled weight decay ``weight_decay``."""
-        lstm = getattr({"actor": self.actor, "critic": self.critic}[role], "lstm", None)
-        if not isinstance(lstm, torch.nn.LSTM):
-            raise ValueError(f"{role}_lstm_weight_decay needs a recurrent {role} (an nn.LSTM named lstm)")
-        matrices = [getattr(lstm, f"weight_{kind}_l{layer}") for layer in range(lstm.num_layers)
-                    for kind in ("ih", "hh")]
+        """Move a role's LSTM matrices (_lstm_matrices) from its optimizer group into their own group <role>_lstm, appended
+        last: the role's rate, the decoupled weight decay ``weight_decay``."""
+        matrices = list(self._lstm_matrices(role, f"{role}_lstm_weight_decay").values())
         own = {id(matrix) for matrix in matrices}
         group = next(group for group in self.optimizer.param_groups if group["name"] == role)
         if not own <= {id(param) for param in group["params"]}:
@@ -831,18 +846,15 @@ class KestrelPPO(PPO):
             raise ValueError(f"actor_lstm_norm_cap must be a finite number >= 0; got {multiple!r}")
         if not multiple:
             return
-        lstm = getattr(self.actor, "lstm", None)
-        if not isinstance(lstm, torch.nn.LSTM):
-            raise ValueError("actor_lstm_norm_cap needs a recurrent actor (an nn.LSTM named lstm)")
+        matrices = self._lstm_matrices("actor", "actor_lstm_norm_cap")
         if self.optimizer.state or self._lstm_norm_caps:
             raise RuntimeError("The LSTM norm cap is configured once, on the fresh optimizer")
         if "actor_lstm" not in self.OPTIMIZER_GROUPS:
             self._own_lstm_group("actor", 0.0)
-        names = [f"weight_{kind}_l{layer}" for layer in range(lstm.num_layers) for kind in ("ih", "hh")]
-        radii = {name: float(multiple) * math.sqrt(getattr(lstm, name).numel() / (3.0 * lstm.hidden_size))
-                 for name in names}
+        hidden_size = self.actor.recurrent_hidden_size
+        radii = {name: float(multiple) * math.sqrt(matrix.numel() / (3.0 * hidden_size)) for name, matrix in matrices.items()}
         self.lstm_norm_cap, self.lstm_norm_cap_radii = float(multiple), radii
-        self._lstm_norm_caps = tuple((getattr(lstm, name), radius) for name, radius in radii.items())
+        self._lstm_norm_caps = tuple((matrix, radii[name]) for name, matrix in matrices.items())
         self.optimizer.register_step_post_hook(self._project_lstm_norm)
 
     def configure_lstm_rate_ratio(self, ratio) -> None:
@@ -923,15 +935,13 @@ class KestrelPPO(PPO):
         for role, kappa in kappas.items():
             if not kappa:
                 continue
-            lstm = getattr({"actor": self.actor, "critic": self.critic}[role], "lstm", None)
-            if not isinstance(lstm, torch.nn.LSTM):
-                raise ValueError(f"{role}_lstm_square_decay needs a recurrent {role} (an nn.LSTM named lstm)")
+            self._lstm_matrices(role, f"{role}_lstm_square_decay")
             if self.lstm_weight_decay[role]:
                 raise ValueError(f"{role}_lstm_square_decay and {role}_lstm_weight_decay both set the {role}_lstm "
                                  "group's decay")
             if f"{role}_lstm" not in self.OPTIMIZER_GROUPS:
                 self._own_lstm_group(role, 0.0)
-            per_rate[role] = float(kappa) * 3.0 * lstm.hidden_size
+            per_rate[role] = float(kappa) * 3.0 * {"actor": self.actor, "critic": self.critic}[role].recurrent_hidden_size
         self.lstm_square_decay = {role: float(kappa) for role, kappa in kappas.items()}
         self._lstm_square_decay_per_rate = per_rate
 
@@ -984,7 +994,8 @@ class KestrelPPO(PPO):
     def configure_attention_square_decay(self, *, project, output_projection) -> None:
         """agent.attention_project_square_decay / agent.attention_output_projection_square_decay (user 12-23): the square
         decay of the LSTM and the heads on two Linear weights of both roles' hand-object attention, ``project`` (the
-        1152 -> 126 readout into the LSTM) and ``output_projection`` (before the module's last LayerNorm): W <- W * (1 -
+        1152 -> 126 readout into the LSTM; with the entity tokens theirs, core/rl/model/entity_tokens.py) and
+        ``output_projection`` (before the module's last LayerNorm; with surface tokens both of their attentions'): W <- W * (1 -
         kappa * (lr / r0)^2) before every optimizer step, r0 = 1 / sqrt(3 * fan_in), lr the role's main group's current
         rate (the actor's adaptive, the critic's fixed one). The weights stay in that group and are shrunk in place by
         _hold_fixed_learning_rates - torch's decoupled decay - so the optimizer's groups and state keep their layout and
@@ -997,23 +1008,99 @@ class KestrelPPO(PPO):
             return
         tensors, decays = {}, {}
         for role, model in (("actor", self.actor), ("critic", self.critic)):
-            module = getattr(model, "hand_object_attention", None)
-            if module is None:
+            module, surface = getattr(model, "hand_object_attention", None), getattr(model, "surface_tokens", None)
+            if module is None and surface is None:
                 raise ValueError(f"The attention square decay needs the {role}'s hand_object_attention")
+            owners = {"project": ["hand_object_attention" if getattr(module, "project", None) is not None else "entity_tokens"],
+                      "output_projection": ["hand_object_attention"] if surface is None else
+                      ["surface_tokens.now", "surface_tokens.target"]}
             group = next(group for group in self.optimizer.param_groups if group["name"] == role)
             held = {id(param) for param in group["params"]}
             decays[role] = []
-            for name, kappa in kappas.items():
-                if not kappa:
-                    continue
-                weight = getattr(module, name).weight
+            for name, owner in ((name, owner) for name, kappa in kappas.items() if kappa for owner in owners[name]):
+                kappa, weight = kappas[name], model.get_submodule(f"{owner}.{name}").weight
                 if id(weight) not in held:
                     raise RuntimeError(f"The {role}'s attention {name} weight is not in its optimizer group")
                 r0 = 1.0 / math.sqrt(3.0 * weight.shape[1])
-                tensors[f"{role}.hand_object_attention.{name}.weight"] = {"kappa": float(kappa), "r0": r0}
+                tensors[f"{role}.{owner}.{name}.weight"] = {"kappa": float(kappa), "r0": r0}
                 decays[role].append((weight, float(kappa) / r0 ** 2))
         self.attention_square_decay = {name: float(kappa) for name, kappa in kappas.items()}
         self.attention_square_decay_tensors, self._attention_square_decays = tensors, decays
+
+    def configure_token_square_decay(self, *, actor, critic) -> None:
+        """agent.actor_token_square_decay / agent.critic_token_square_decay (user 12-28): the square decay of the LSTM and the
+        heads on every matrix of the entity tokens (their input maps, the Transformer layers, the SwiGLU that joins the memory)
+        and of the surface tokens, and on their learned vectors that start small (core/rl/model/token_decay.py lists them all and
+        why the others have none): W <- W * (1 - kappa * (lr / r0)^2) before every optimizer step, r0 the rms at the start, lr
+        the role's main group's current rate. In place, so the optimizer's groups keep their layout. 0: none. No host read."""
+        kappas = {"actor": actor, "critic": critic}
+        for role, kappa in kappas.items():
+            if isinstance(kappa, bool) or not isinstance(kappa, (int, float)) or not math.isfinite(kappa) or kappa < 0:
+                raise ValueError(f"{role}_token_square_decay must be a finite number >= 0; got {kappa!r}")
+            if kappa and getattr(getattr(self, role), "entity_tokens", None) is None:
+                raise ValueError(f"The token square decay needs the {role}'s entity tokens")
+        self.token_square_decay = {role: TokenSquareDecay(getattr(self, role), kappa)
+                                   for role, kappa in kappas.items() if kappa}
+
+    def configure_micro_batches(self, count) -> None:
+        """agent.micro_batches: the update computes every minibatch in ``count`` parts of its lanes (_accumulated_update)."""
+        if type(count) is not int or count < 1:
+            raise ValueError(f"agent.micro_batches must be a positive integer; got {count!r}")
+        if count > 1 and (not self.actor.is_recurrent or self.kl_schedule != "epoch_mean" or self.use_clipped_value_loss):
+            raise ValueError("agent.micro_batches > 1 needs recurrent models, kl_schedule epoch_mean and the plain value loss")
+        self.micro_batches = count
+
+    def _accumulated_update(self, actor, critic) -> dict[str, float]:
+        """rsl_rl's PPO.update with the gradient of every minibatch accumulated over ``micro_batches`` parts of whole lanes: a
+        network keeps its activations for one part at a time, the actor's before the critic's. ``actor``, ``critic``: the models
+        behind the update's views (self.actor, self.critic).
+
+        Every loss is a mean over the minibatch's rows, so a part's own mean times its share of the rows is its term of it; the
+        closed-gate loss, whose gradient does not pass through that factor, and the bound term's probe take the share
+        themselves (``minibatch_share``). Once per minibatch: the KL over all its rows (for the epoch schedule: the rate does not
+        change within an epoch), the split teacher's step, the reduction over the GPUs, the clipping and the optimizer step.
+        The same number of parts on every rank; no host read per part."""
+        sapg, teacher = self.sapg, self.split_teacher
+        shared = [model for model in (actor, critic, self._bounds_loss) if model is not None]
+        losses = torch.zeros(3, dtype=torch.float64, device=self.device)
+        for batch in self.storage.recurrent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs):
+            self.optimizer.zero_grad()
+            distributions, caches = [], []
+            for lanes, share, part in minibatch_parts(batch, self.micro_batches):
+                for holder in shared:
+                    holder.minibatch_share = share
+                with contextlib.nullcontext() if sapg is None else sapg.part(lanes):
+                    self.actor(part.observations, masks=part.masks, hidden_state=part.hidden_states[0], stochastic_output=True)
+                    ratio = torch.exp(self.actor.get_output_log_prob(part.actions) - part.old_actions_log_prob.squeeze(-1))
+                    clipped = ratio.clamp(1.0 - self.clip_param, 1.0 + self.clip_param)
+                    advantages = part.advantages.squeeze(-1)
+                    surrogate = torch.max(-advantages * ratio, -advantages * clipped).mean()
+                    entropy = self.actor.output_entropy.mean()
+                    ((surrogate - self.entropy_coef * entropy) * share).backward()
+                    distributions.append([value.detach() for value in actor.output_distribution_params])
+                    if teacher is not None:
+                        caches.append(actor.update_cache)
+                    values = self.critic(part.observations, masks=part.masks, hidden_state=part.hidden_states[1])
+                    value = (part.returns - values).pow(2).mean()
+                    (self.value_loss_coef * value * share).backward()
+                losses += share * torch.stack((value, surrogate, entropy)).detach()
+            with torch.inference_mode():
+                self.actor.get_kl_divergence(batch.old_distribution_params, tuple(torch.cat(p, 1) for p in zip(*distributions)))
+            if teacher is not None:
+                actor.join_update_caches(caches, batch)
+                teacher.step_minibatch(None if sapg is None else sapg.current_valid)
+            if self.is_multi_gpu:
+                self.reduce_parameters()
+            for model in (actor, critic):
+                torch.nn.utils.clip_grad_norm_(model.parameters(), self.max_grad_norm)
+            for group in self.optimizer.param_groups:
+                group["lr"] = self.learning_rate
+            self.optimizer.step()
+        for holder in shared:
+            holder.minibatch_share = 1.0
+        self.storage.clear()
+        return dict(zip(("value", "surrogate", "entropy"),
+                        (losses / (self.num_learning_epochs * self.num_mini_batches)).tolist()))
 
     def _schedule_epoch(self, kls: list[torch.Tensor]) -> None:
         """rl_games' AdaptiveScheduler after one epoch: the epoch's KL over the valid rows of every rank's minibatches
@@ -1142,6 +1229,10 @@ class KestrelPPO(PPO):
                         "in_place_gradient_adam_moments_and_groups_untouched",
                 "tensors": {name: dict(entry) for name, entry in self.attention_square_decay_tensors.items()}}
 
+    def token_square_decay_contract(self) -> dict | None:
+        """Both roles' token square decay, None without any (the training contract then has no entry)."""
+        return {role: decay.contract() for role, decay in self.token_square_decay.items()} or None
+
     def learning_rate_summary(self) -> str:
         """The groups' rates, for the runner's start-up line."""
         decay = "".join(f"; {role}_lstm: the {role}'s rate, decoupled weight decay {value:.6g}"
@@ -1165,6 +1256,8 @@ class KestrelPPO(PPO):
                          for role, kappa in self.head_square_decay.items() if kappa)
         decay += "".join(f"; {name}: square decay kappa {entry['kappa']:.6g} (r0 {entry['r0']:.4g})"
                          for name, entry in self.attention_square_decay_tensors.items())
+        decay += "".join(f"; {role} tokens: square decay kappa {entry.kappa:.6g} on {len(entry.sizes)} parameters"
+                         for role, entry in self.token_square_decay.items())
         rule = (f"kl_schedule=epoch_mean {self.epoch_schedule}" if self.kl_schedule == "epoch_mean"
                 else f"kl_schedule=minibatch, desired_kl={self.desired_kl}")
         return (f"Adam groups {list(self.OPTIMIZER_GROUPS)}: "
@@ -1222,6 +1315,10 @@ class KestrelPPO(PPO):
                 for role, decays in self._attention_square_decays.items():
                     for weight, per_rate in decays:
                         weight.mul_(1.0 - per_rate * rates[role] ** 2)
+        if self.token_square_decay:
+            rates = {group["name"]: group["lr"] for group in optimizer.param_groups}
+            for role, decay in self.token_square_decay.items():
+                decay.shrink(rates[role])
 
     @staticmethod
     @torch.no_grad()
@@ -1559,7 +1656,7 @@ class KestrelPPO(PPO):
         original_actor = self.actor
         # core/rl/model/hand_object_attention.py: the readout's diagnostics, gradient norms at every step.
         attention_diagnostics = None
-        if getattr(original_actor, "hand_object_attention", None) is not None:
+        if any(getattr(original_actor, name, None) is not None for name in ("hand_object_attention", "surface_tokens")):
             from .model.hand_object_attention import HandObjectAttentionDiagnostics
 
             attention_diagnostics = HandObjectAttentionDiagnostics(original_actor)
@@ -1675,7 +1772,7 @@ class KestrelPPO(PPO):
             self.actor = sapg.actor_view(self.actor)
         if self._bounds_loss is not None:
             # Inside the control mask (its weights apply to the bound term too), outside SAPG's block coefficients.
-            self._bounds_loss.begin_update()
+            self._bounds_loss.begin_update(self.micro_batches)
             self.actor = _BoundsLossActor(self.actor, self._bounds_loss)
         original_critic = self.critic
         if sapg is not None:
@@ -1689,7 +1786,8 @@ class KestrelPPO(PPO):
             # Outside even the control mask: it reads the surrogate's log-probabilities (frozen samples' are excluded).
             self.actor = _NoiseRatioActor(self.actor, noise, control)
         teacher = self.split_teacher
-        if teacher is not None:
+        teacher_in_zero_grad = teacher is not None and self.micro_batches == 1
+        if teacher_in_zero_grad:
             original_zero_grad = self.optimizer.zero_grad
 
             def zero_grad_then_teacher(*args, **kwargs):
@@ -1705,9 +1803,9 @@ class KestrelPPO(PPO):
         if self._diagnostics is None:
             self._diagnostics = UpdateDiagnostics({"actor": original_actor, "critic": original_critic}, self.device)
         diagnostics = self._diagnostics
-        diagnostics.begin(self.optimizer, raw_returns, self.storage.values)
+        diagnostics.begin(self.optimizer, raw_returns, self.storage.values, self.micro_batches)
         if self.gate_need is not None:
-            self.gate_need.begin()
+            self.gate_need.begin(self.micro_batches)
         try:
             # The value normalization's statistics take this rollout's stored values, then its GAE returns (every
             # rank's, merged identically everywhere); the minibatch generators read the clipped normalized returns, the
@@ -1717,7 +1815,8 @@ class KestrelPPO(PPO):
             value_normalization.update(raw_returns, self.is_multi_gpu, valid)
             self.storage.returns, target_clipped = value_normalization.normalize(raw_returns)
             with value_normalization.normalized_output():
-                losses = super().update()
+                losses = (super().update() if self.micro_batches == 1 else
+                          self._accumulated_update(original_actor, original_critic))
             times["ppo"] = time.perf_counter() - start
         finally:
             diagnostics.end()
@@ -1725,7 +1824,7 @@ class KestrelPPO(PPO):
                 self.gate_need.end()
             self._learning_rate_frozen = False
             self.storage.returns = raw_returns
-            if teacher is not None:
+            if teacher_in_zero_grad:
                 del self.optimizer.zero_grad
             # Restore the real nn.Module before removing instance overrides or
             # synchronizing buffers. Optimizer parameter identities never move.

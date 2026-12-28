@@ -38,9 +38,14 @@ training lane is one block.
   not fail (``ended_failed``), its cohort the native hover starts of the snapshot's ``ended_source``; the final success
   alone would keep g at 0 for most of the run. An episode that confirms row 0 and then fails, or never touches, is not in
   the numerator. Alongside (same cohorts, same EMAs, logged only): S_any (paid a row), S_final_hold (the final-hold row
-  confirmed), S_final (the strict row), P(failed | paid) overall, by the start row h0, by the highest PAID row
-  (``ended_paid_mask``), and the share of those failures by the time from the first paid row to the failure, and per
-  update the mean tail and latched kappa of the block's failures. ``c_hat`` is unchanged (pure time-outs).
+  confirmed), S_final (the strict row: the first goal reached), P(failed | paid) overall, by the start row h0, by the
+  highest PAID row (``ended_paid_mask``), and the share of those failures by the time from the first paid row to
+  the failure, and per update the mean tail and latched kappa of the block's failures. ``c_hat`` is unchanged (pure time-outs).
+  An episode that reaches its first goal is given later ones and can last several times H, while a cohort's slot is
+  reused after H steps. So every episode is settled once, H steps after its start at the latest: where it ends on the way
+  to its first goal or, a success, where it reaches that goal and another one follows. Its end on the way to a later goal
+  adds to no cohort, no failure mean and no waiting path; a failure there still pays its tail, over the steps its clock
+  has left.
 
 Early, ``g = 0`` keeps the crash-driven exploration; once most targets succeed a dive costs about what waiting would.
 The statistics of every block are pooled across ranks (one all-reduce of a vector over the blocks and one host transfer
@@ -289,9 +294,14 @@ class BalancedFailureTail(ManagerTermBase):
             self.counters.cohorts.index_put_((slots, blocks, torch.ones_like(slots)), counted, accumulate=True)
         else:
             # The ladder's cohorts (native hover starts; g's numerator: paid a row, did not fail), its diagnostics
-            # and the failures' tails, by block: one launch, no host read.
+            # and the failures' tails, by block: one launch, no host read. An episode is settled where it ends on the way
+            # to its first goal or where it reaches that goal and the next one is due (``ended_*`` is latched there); an
+            # episode the solver fault ends at that boundary is not.
             ladder = self._ladder
-            self._ladder_counts(done=ended, block=blocks, source=ladder.ended_source, confirmed=ladder.ended_h,
+            settled = (ladder.ended_given == 0) & (ended | (ladder.switch_due & ~manager.dones))
+            # A time-out on the way to a later goal has not waited.
+            timed_out &= ~ladder.ended_final
+            self._ladder_counts(done=settled, block=blocks, source=ladder.ended_source, confirmed=ladder.ended_h,
                                 start=ladder.ended_h0, paid=ladder.ended_paid, paid_mask=ladder.ended_paid_mask,
                                 final=ladder.ended_final, ended_failed=ladder.ended_failed, failure=failed,
                                 elapsed=elapsed,
@@ -447,7 +457,7 @@ def balanced_failure_contract(env) -> dict | None:
                       "environment pays its block's kappa",
             "kappa": "g_b * max(c_hat_b - delta, 0) of the environment's block, latched at reset",
             "delta": float(term.params["delta"]),
-            "c_hat": {"samples": "completed time-out episodes of the block's stochastic training lanes",
+            "c_hat": {"samples": "completed time-out episodes of the block's stochastic training lanes without a goal reached",
                       "rate": "discounted mean of the *_cost terms per second", "half_life_updates": HALF_LIFE_UPDATES,
                       "min_time_outs_20_updates": MIN_TIME_OUTS, "initial": INITIAL_COST_RATE},
             "g": {"statistic": statistic, "ramp": list(RAMP), "step_per_update": RAMP_STEP, "monotone": True},

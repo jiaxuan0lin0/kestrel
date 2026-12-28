@@ -7,6 +7,7 @@ pair counts exactly; the per-target accumulator within float64 rounding (atomics
 
 from __future__ import annotations
 
+import math
 import types
 from types import SimpleNamespace
 
@@ -99,24 +100,30 @@ def _tracker(generator):
     t.current_side_realized = flags(N, 5)
     t.contact_sensing = SimpleNamespace(wrong_side_forces_n=uniform(N, 5, high=0.5),
                                         matched_forces_n=uniform(N, 5, high=0.5))
-    ladder = SimpleNamespace(ended_h0=integers(28, N), ended_h=integers(28, N), ended_paid=integers(5, N),
-                             ended_final=flags(N), ended_source=integers(3, N), ended_final_contiguous=flags(N))
+    ladder = SimpleNamespace(ended_h0=integers(32, N), ended_h=integers(32, N), ended_paid=integers(5, N),
+                             ended_final=flags(N), ended_source=integers(3, N), ended_final_contiguous=flags(N),
+                             ended_given=torch.zeros(N, dtype=torch.long, device=DEVICE),
+                             switch_due=torch.zeros(N, dtype=torch.bool, device=DEVICE))
     ladder.ended_h[::7] = 0
     ladder.episode_metrics = types.MethodType(LadderState.episode_metrics, ladder)
     t.ladder = ladder
     t._ladder_table = SimpleNamespace(final_hold_row=22)
     t.lift = SimpleNamespace(
         carry_ticks=12, lifted_off=flags(N), off_table_steps=integers(30, N), carried_share=uniform(N),
-        best_rise=uniform(N, high=0.4), height_error=uniform(N, high=0.03),
-        episode_step_rise=torch.where(flags(N, p=0.1), 0.25, uniform(N, high=0.4)), events=integers(4, N, 4).float(),
+        best_rise=uniform(N, high=0.4),
+        goal_error=torch.stack((uniform(N, high=0.04), uniform(N, high=math.radians(20.0))), -1),
+        episode_goal_tilt_rad=torch.where(flags(N, p=0.1), math.radians(30.0), uniform(N, high=1.6)),
+        events=integers(4, N, 4).float(),
         start_time_s=uniform(N, high=5.0), time_s=uniform(N, high=10.0), max_tilt_rad=uniform(N))
     t.ladder.ended_h[flags(N, p=0.5)] = 25                               # many lifted episodes
+    t.lift.goal_error[::9] = float("nan")                                # a few lost states
     progress = BestProgress.__new__(BestProgress)
     progress.episode = uniform(N, len(TERMS))
     progress.slack_log = None
     t.best_progress = progress
     t._palm_point_error = None
     t.lift_event_log = None
+    t.goal_log = None
     t.ladder_log = None
     targets = list(range(100, 112))
     goal = torch.tensor(targets, device=DEVICE)[integers(len(targets), N)]
@@ -187,6 +194,43 @@ def test_the_fused_episode_metrics_equal_the_torch_steps():
     assert float(faults.sum()) > 0
     for accumulator in (reference, fused):
         assert torch.equal(accumulator.ended, ended) and torch.equal(accumulator.faults, faults)
+
+
+def test_an_episode_that_goes_on_keeps_the_row_of_its_first_arrival():
+    """``keep`` writes the rows of the environments whose next goal is due after the first one alone; the reset takes them for the
+    episodes that were given a later goal and the present state for the others."""
+    from manipulation.tasks.kestrel.task.state.episode_metrics_kernel import EpisodeMetricsKernel
+
+    generator = torch.Generator(device=DEVICE).manual_seed(11)
+    t, _ = _tracker(generator)
+    kernel, everyone = EpisodeMetricsKernel(t), torch.arange(N, device=DEVICE)
+    bits = lambda rows: rows.clone().view(torch.int32)  # noqa: E731
+
+    def present():
+        assert kernel.applies(everyone)
+        return bits(kernel.rows(everyone))
+
+    at_arrival = present()
+    t.ladder.switch_due.copy_(everyone % 3 == 0)
+    t.ladder.ended_given.copy_((everyone % 2 == 0).long())                # half of the goals reached now were later ones
+    kernel.keep()
+    first = t.ladder.switch_due & (t.ladder.ended_given == 0)
+    assert torch.equal(bits(kernel._kept)[first], at_arrival[first]) and not kernel._kept[~first].any()
+    # The episodes go on and end in another state: those with a later goal with what was kept.
+    later, _ = _tracker(torch.Generator(device=DEVICE).manual_seed(12))
+    for owner, other in ((t, later), (t.lift, later.lift), (t.lifecycle, later.lifecycle), (t.safety, later.safety)):
+        for name, value in vars(owner).items():
+            if isinstance(value, torch.Tensor) and value.shape[:1] == (N,):
+                value.copy_(getattr(other, name))
+    t.ladder.switch_due.zero_()
+    t.ladder.ended_given.zero_()
+    at_end = present()
+    t.ladder.ended_given.copy_(first.long() * 4)
+    expected = torch.where(first[:, None], at_arrival, at_end)
+    assert torch.equal(present(), expected) and not torch.equal(at_end[first], at_arrival[first])
+    ids = everyone[1::2].flip(0)
+    assert kernel.applies(ids)
+    assert torch.equal(bits(kernel.rows(ids)), expected[ids])
 
 
 def KestrelTaskState_stage(t, ids, metrics):

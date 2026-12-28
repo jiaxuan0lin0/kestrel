@@ -20,6 +20,7 @@ from ..checkpoint.schema import (
 )
 from ..checkpoint.shared_contract import (
     Built,
+    apply_fingertip_error_group,
     apply_hand_feedforward_observation_groups,
     final_band_model_input_encodings,
     shared_contract,
@@ -125,9 +126,16 @@ class StageRunner(OnPolicyRunner):
         validate_action_configuration(train_cfg, env)
         self._task_env = env.unwrapped
         apply_hand_feedforward_observation_groups(train_cfg, self._task_env.cfg.actions.task_state)
+        apply_fingertip_error_group(train_cfg, self._task_env.cfg.observations)
         from .model.hand_object_attention import apply_hand_object_attention, attach_hand_object_tokens
 
         apply_hand_object_attention(train_cfg)
+        from .model.entity_tokens import apply_entity_tokens
+
+        apply_entity_tokens(train_cfg)
+        from .model.surface_tokens import apply_surface_tokens, attach_surface_tokens
+
+        apply_surface_tokens(train_cfg)
         from .model.heads import apply_mlp_heads
 
         apply_mlp_heads(train_cfg)
@@ -169,6 +177,7 @@ class StageRunner(OnPolicyRunner):
                 self.alg.rollout_nan_check.fault_rate_exceeded = health.fault_rate_exceeded
                 self.alg.rollout_nan_check.pool_overflowed = health.pool_overflowed
         attach_hand_object_tokens(self.alg, self._task_env)
+        attach_surface_tokens(self.alg, self._task_env)
         if isinstance(self.alg, KestrelPPO):
             self.alg.configure_lstm_weight_decay(actor=self.cfg.get("actor_lstm_weight_decay", 0.0),
                                                  critic=self.cfg.get("critic_lstm_weight_decay", 0.0))
@@ -182,7 +191,10 @@ class StageRunner(OnPolicyRunner):
             self.alg.configure_attention_square_decay(
                 project=self.cfg.get("attention_project_square_decay", 0.0),
                 output_projection=self.cfg.get("attention_output_projection_square_decay", 0.0))
+            self.alg.configure_token_square_decay(actor=self.cfg.get("actor_token_square_decay", 0.0),
+                                                  critic=self.cfg.get("critic_token_square_decay", 0.0))
             self.alg.configure_std_rate_follows_actor(self.cfg.get("std_rate_follows_actor", False))
+            self.alg.configure_micro_batches(self.cfg.get("micro_batches", 1))
             if self.cfg.get("gate_need_interval", 0):
                 from .gate_need import GateNeedLog
 
@@ -411,6 +423,10 @@ class StageRunner(OnPolicyRunner):
                              {**training.sources,
                               "attention_square_decay": "agent.attention_project_square_decay; "
                                                         "agent.attention_output_projection_square_decay"})
+        if self.alg.token_square_decay_contract() is not None:
+            training = Built({**training.value, "token_square_decay": self.alg.token_square_decay_contract()},
+                             {**training.sources,
+                              "token_square_decay": "agent.actor_token_square_decay; agent.critic_token_square_decay"})
         # The critic's value normalization (KestrelPPO, every stage; core/rl/value_normalization.py).
         training = Built({**training.value, "value_normalization": self.alg.value_normalization.contract()},
                          {**training.sources, "value_normalization": "agent.algorithm.class_name"})

@@ -33,7 +33,7 @@ def encode_orientations(frozen_path: Path, names: list[str], clouds: np.ndarray,
                         device: str, fps_backend: str) -> dict:
     """The file's content: codes (N, K, columns), the K rotations, centroids (N, 3) and radii (N,) at scale 1."""
     frozen = torch.load(frozen_path, map_location="cpu", weights_only=False)
-    if frozen.get("schema") != FROZEN_ENCODER_SCHEMA:
+    if str(frozen.get("schema")).split(".")[-1] != FROZEN_ENCODER_SCHEMA:
         raise ValueError(f"{frozen_path} is not a {FROZEN_ENCODER_SCHEMA} file (got {frozen.get('schema')!r}).")
     model, whitening = frozen["model"], frozen["whitening"]
     encoder = ShapeEncoder(latent_dim=model["latent_dim"], ball_radii=tuple(model["ball_radii"]),

@@ -6,6 +6,7 @@ import torch
 
 from manipulation.tasks.kestrel.task.env_cfg import KestrelEnvCfg
 from manipulation.tasks.kestrel.task.state.task_state import KestrelTaskState, KestrelTaskStateCfg
+from manipulation.tasks.kestrel.task.state.goal_distance import GoalErrors
 from manipulation.tasks.kestrel.task.state.lifecycle import KestrelLifecycle
 from manipulation.tasks.kestrel.task import contract
 from manipulation.tasks.kestrel.task.course.ladder import FINAL_STRICT_TICK
@@ -36,6 +37,8 @@ def tracker(n=2):
     if not hasattr(result._env, "termination_manager"):
         no_success = torch.zeros(n, dtype=torch.bool)
         result._env.termination_manager = SimpleNamespace(active_terms=(), get_term=lambda name: no_success)
+    # The object's surface centroid (its way to the goal is the position error): its recorded origin.
+    result._fixed_goal_errors = GoalErrors(torch.zeros(n, dtype=torch.int32), torch.zeros(1, 3))
     result.set_episode_goal(slice(None), goal_index=113)
     result.refresh_target_cache()
     return result
@@ -100,13 +103,13 @@ def test_precontact_course_can_finish_geometry_and_release_is_not_a_drop():
 def test_rows_0_10_and_12_bind_their_contact_flags_and_one_hold():
     t = tracker(3)
     # Layout T (the default; the user 11-30, ladder A's A1 .. A10 back since 12-07): A0 (k 1, the hand loaded
-    # 0.2 s), B10 (k 22, the on-table final hold) and row 12 (k 28, the strict window after the lift rows 11 ... 11.8,
-    # k 23 ... 27; the level grid's FINAL_STRICT_TICK).
+    # 0.2 s), B10 (k 22, the on-table final hold) and row 12 (k 32, the strict window after the lift rows 11 ... 11.8,
+    # k 23 ... 31; the level grid's FINAL_STRICT_TICK).
     layout = t.ladder.layout
-    assert (layout.name, layout.K, layout.final_hold_row, layout.strict_row) == ("T", 28, 22, 28)
-    t.ladder.h.copy_(torch.tensor([0, 21, 27]))
+    assert (layout.name, layout.K, layout.final_hold_row, layout.strict_row) == ("T", 32, 22, 32)
+    t.ladder.h.copy_(torch.tensor([0, 21, 31]))
     t.bind_row(torch.arange(3))
-    assert t.episode_course_level.tolist() == [1, 22, 28]
+    assert t.episode_course_level.tolist() == [1, 22, 32]
     assert FINAL_STRICT_TICK == 11 * 1024 and t.episode_course_lambda[2].item() == pytest.approx(11 / 9)
     assert t.episode_contact_required.tolist() == [False, False, True]
     # The success hold needs reference possession at the contact row (appendix R2 (2)) and from the final hold on; the

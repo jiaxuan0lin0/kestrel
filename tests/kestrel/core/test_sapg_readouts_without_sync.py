@@ -42,7 +42,7 @@ def _record_block_outcomes_by_selection(term, env, env_ids, monitor):
     valid = completed & term._target_outcome_ready[env_ids] & (term._episode_target_slot[env_ids] >= 0)
     manager = env.termination_manager
     success = manager.get_term("success")[env_ids]
-    terminations = {name: manager.get_term(name)[env_ids][valid] for name in manager.active_terms}
+    terminations = {name: (manager.get_term(name)[env_ids] & ~success)[valid] for name in manager.active_terms}
     _record_outcomes_by_selection(monitor, env_ids[valid], success[valid], terminations)
 
 

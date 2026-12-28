@@ -1,8 +1,7 @@
 """The Kestrel models' inputs live from the episode's first step pass the running normalizer with their own running
-statistics (runner_cfg.normalized_columns: the critic's reference progress, the lift command's column, the held
-feed-forward command, the object shape,
-the critic's remaining time, dH, the object's remaining height, hand joint reading, sensing and physics draws); the
-columns a band or a latch gates enter raw."""
+statistics (runner_cfg.normalized_columns: the critic's reference progress, the held feed-forward command, the object
+shape, the critic's remaining time, hand joint reading, sensing and physics draws); what is left to the object's goal and the
+columns a band or a latch gates enter raw, and the goal's input weights start like any other column's."""
 from __future__ import annotations
 
 import copy
@@ -19,22 +18,23 @@ from manipulation.tasks.kestrel.task.runner_cfg import KestrelRunnerCfg
 N = 4096
 POLICY_WIDTH = ARM_STATE_OBSERVATION_DIM + POLICY_TAIL_DIM
 WIDTHS = {"policy": POLICY_WIDTH, "policy_true": POLICY_WIDTH, "goal_progress": 2, "feedforward_command": 22,
-          "lift_command": 1,
-          "lift_command_true": 1, "object_shape": 41, "ladder_context": 20,
-          "grasp_critic_context": 3, "contact_stage_context": 2, "contact_memory_context": 4, "lift_context": 8,
+          "object_goal": 18,
+          "object_goal_true": 18, "object_shape": 41, "ladder_context": 20,
+          "grasp_critic_context": 3, "contact_stage_context": 2, "contact_memory_context": 4, "lift_context": 10,
           "final_band_pose_progress": 2, "final_band_hand_progress": 2,
           "hand_joint_reading": 22, "sensor_context": SENSOR_CONTEXT_DIM, "physics_context": PHYSICS_CONTEXT_DIM,
           "object_velocity": 6, "policy_block": 1}
 # The (A) columns of each role (group -> its normalized columns) and the (B) columns that stay raw.
-LIVE = {"actor": {"lift_command": ((0, 1),), "feedforward_command": ((0, 22),), "object_shape": ((0, 41),)},
-        "critic": {"goal_progress": ((0, 2),), "feedforward_command": ((0, 22),), "lift_command_true": ((0, 1),),
-                   "grasp_critic_context": ((0, 1),), "lift_context": ((0, 1), (1, 2)), "object_shape": ((0, 41),),
-                   "lift_command": ((0, 1),), "hand_joint_reading": ((0, 22),),
+LIVE = {"actor": {"feedforward_command": ((0, 22),), "object_shape": ((0, 41),)},
+        "critic": {"goal_progress": ((0, 2),), "feedforward_command": ((0, 22),),
+                   "grasp_critic_context": ((0, 1),), "object_shape": ((0, 41),), "hand_joint_reading": ((0, 22),),
                    "sensor_context": ((0, SENSOR_CONTEXT_DIM),), "physics_context": ((0, PHYSICS_CONTEXT_DIM),)}}
-GATED = {"ladder_context": ((0, 20),), "grasp_critic_context": ((1, 3),),
-         "contact_stage_context": ((0, 2),), "contact_memory_context": ((0, 4),),
-         "lift_context": ((2, 8),), "final_band_pose_progress": ((0, 2),),
-         "final_band_hand_progress": ((0, 2),), "object_velocity": ((0, 6),)}
+RAW = {"actor": {"object_goal": ((0, 18),)},
+       "critic": {"object_goal": ((0, 18),), "object_goal_true": ((0, 18),), "lift_context": ((0, 10),),
+                  "ladder_context": ((0, 20),), "grasp_critic_context": ((1, 3),),
+                  "contact_stage_context": ((0, 2),), "contact_memory_context": ((0, 4),),
+                  "final_band_pose_progress": ((0, 2),),
+                  "final_band_hand_progress": ((0, 2),), "object_velocity": ((0, 6),)}}
 # The (A) columns' data: uncentred (mean 2 + column / 10, std 0.3); a shift moves every one of them.
 MEAN, STD = 2.0, 0.3
 
@@ -52,7 +52,6 @@ def _observation(cfg, seed, shift=0.0):
                                                                                   generator=generator)
            for group in groups}
     obs["policy_block"] = torch.randint(0, cfg.critic.policy_blocks, (N, 1), generator=generator).float()
-    obs["lift_command"] = obs["lift_command_true"] + 0.003
     for group, ranges in {**LIVE["actor"], **LIVE["critic"]}.items():
         for start, end in ranges:
             obs[group][:, start:end] += shift
@@ -74,8 +73,10 @@ def test_the_live_inputs_are_running_normalized_and_the_gated_ones_stay_raw():
     centred with unit scale (up to the normalizer's eps) by running statistics that follow the data; shifting all of
     them by 0.5 moves only their running means (every other statistic and every other fused column bit for bit; their
     own fused values stay the same). (B) The columns a band or a latch gates - the band thermometer, the final-band
-    progress, the contact contexts, the critic context's contact forces, lift_context's carried share,
-    object-off-table, hold-window runs, put-back and slip (C and P's window until 12-02) - enter raw, bit for bit."""
+    progress, the contact contexts, the critic context's contact forces, lift_context's carried share, object-off-table,
+    row counts and slip - and what is left to the object's goal, in the actor's reading and the simulated state (0 at the
+    goal; the user 12-27) enter raw, bit for bit; the input weights of the goal's columns are drawn like the others',
+    none of them zeroed."""
     cfg = KestrelRunnerCfg()
     for role in ("actor", "critic"):
         model = _model(cfg, _observation(cfg, 0), role)
@@ -98,9 +99,6 @@ def test_the_live_inputs_are_running_normalized_and_the_gated_ones_stay_raw():
                 live[start:end] = True
                 raw = test[block.group][:, columns]
                 mean = MEAN + torch.tensor(columns, dtype=torch.float32) / 10
-                if block.group == "lift_command":
-                    # lift_command_true's, the measured command +3 mm.
-                    mean = mean + 0.003
                 torch.testing.assert_close(normalizer.mean[start:end], mean, atol=2e-2, rtol=0)
                 torch.testing.assert_close(normalizer.std[start:end], torch.full((end - start,), STD), atol=0,
                                            rtol=3e-2)
@@ -120,6 +118,7 @@ def test_the_live_inputs_are_running_normalized_and_the_gated_ones_stay_raw():
         shifted_fused = shifted_model._fused_features(_observation(cfg, 9, shift=0.5))
         assert torch.equal(shifted_fused[:, ~live], fused[:, ~live])
         torch.testing.assert_close(shifted_fused[:, live], fused[:, live], atol=1e-4, rtol=0)
-        if role == "critic":
-            raw = {block.group: block.ranges for block in model.fused_blocks if block.normalization == "raw"}
-            assert all(raw[group] == ranges for group, ranges in GATED.items())
+        raw = {block.group: block for block in model.fused_blocks if block.normalization == "raw"}
+        assert {group: raw[group].ranges for group in RAW[role]} == RAW[role]
+        for block in (raw[group] for group in ("object_goal", "object_goal_true", "lift_context") if group in raw):
+            assert model._fused_input_weight()[:, block.start:block.end].ne(0).all()

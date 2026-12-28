@@ -244,7 +244,7 @@ def _missing_basic_inputs(target_set, arguments):
         BASIC_HAND_TABLES,
     )
 
-    from manipulation.tasks.kestrel.core.data_root import stored
+    from manipulation.tasks.kestrel.core.data_root import FROZEN_ENCODER_FILE, stored
 
     if not target_set.has_prop_masses:
         return []
@@ -272,8 +272,11 @@ def _missing_basic_inputs(target_set, arguments):
                          "env.point_token_table_path": None, "env.shape_table_path": None,
                          "env.actions.task_state.hand_rope_sdf_path": None}.items():
         path = overrides.get(key, default)
-        if path is not None and not (path := Path(str(path).strip("\"'")).expanduser()).is_file():
-            missing.append(f"{key.rpartition('.')[2]}: {stored(path)}")
+        if path is None:
+            continue
+        path = Path(str(path).strip("\"'")).expanduser()
+        files = [path, path.with_name(FROZEN_ENCODER_FILE)] if key == "env.shape_table_path" else [path]
+        missing.extend(f"{key.rpartition('.')[2]}: {stored(file)}" for file in files if not file.is_file())
     absent = [spec["path"] for item in target_set.metadata["objects"] for spec in (item["usd"], item["geometry"])
               if not (Path(target_set.asset_roots[spec["root"]]) / spec["path"]).is_file()]
     if absent:

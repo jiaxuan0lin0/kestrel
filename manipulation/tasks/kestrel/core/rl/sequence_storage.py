@@ -45,6 +45,32 @@ def split_and_pad_trajectories(tensor, dones):
     return pad(tensor), masks
 
 
+def valid_rows(masks):
+    """``masks.T.nonzero(as_tuple=True)``: the (trajectory, step) of the valid rows, lane by lane. A part of a minibatch
+    (minibatch_parts) carries them, so that they need no host synchronization there."""
+    rows = getattr(masks, "valid_rows", None)
+    return masks.T.nonzero(as_tuple=True) if rows is None else rows
+
+
+def minibatch_parts(batch, count: int):
+    """A sequence minibatch in ``count`` parts of whole lanes, as (its lanes, its share of the rows, its batch): views of
+    ``batch``. Every lane has as many valid rows as the window has steps, so a part's are one range of the minibatch's; one
+    host read, of the parts' first trajectories."""
+    steps, lanes = batch.actions.shape[:2]
+    trajectory, step = batch.masks.valid_rows = torch.nonzero_static(batch.masks.T, size=steps * lanes).unbind(1)
+    edges = [lanes * k // count for k in range(count + 1)]
+    cuts = [*trajectory[[steps * edge for edge in edges[:-1]]].tolist(), batch.masks.shape[1]]
+    for first, end, start, stop in zip(edges, edges[1:], cuts, cuts[1:]):
+        rows, columns = slice(steps * first, steps * end), slice(first, end)
+        masks = batch.masks[:, start:stop]
+        masks.valid_rows = (trajectory[rows] - start, step[rows])
+        yield columns, (end - first) / lanes, RolloutStorage.Batch(
+            observations=batch.observations[:, start:stop], masks=masks,
+            hidden_states=tuple(tuple(value[:, start:stop].contiguous() for value in state) for state in batch.hidden_states),
+            **{name: getattr(batch, name)[:, columns] for name in ("actions", "values", "advantages", "returns",
+                                                                   "old_actions_log_prob")})
+
+
 def unpad(padded, steps, length):
     """rsl_rl.utils.unpad_trajectories for one tensor, given ``steps = masks.T.nonzero(as_tuple=True)``.
 
@@ -145,4 +171,5 @@ class TruncatedRolloutStorage(RolloutStorage):
                     hidden_states=self.start_states(times, lanes, dones), masks=masks)
 
 
-__all__ = ["SEQUENCE_LENGTH", "TruncatedRolloutStorage", "sequence_starts", "split_and_pad_trajectories", "unpad"]
+__all__ = ["SEQUENCE_LENGTH", "TruncatedRolloutStorage", "minibatch_parts", "sequence_starts", "split_and_pad_trajectories",
+           "unpad", "valid_rows"]

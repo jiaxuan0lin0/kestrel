@@ -51,6 +51,8 @@ GOAL_PROGRESS_DIM = 2
 GOAL_PROGRESS_KEY = "goal_progress"
 FEEDFORWARD_COMMAND_DIM = len(H22_JOINT_NAMES)
 FEEDFORWARD_COMMAND_KEY = "feedforward_command"
+# The actor's optional group of the fingertips' errors to the target grasp (task/mdp/fingertip_error.py).
+FINGERTIP_ERROR_KEY = "fingertip_error"
 OBJECT_INDEX_DIM = 1
 FINAL_GRASP_TARGET_DIM = 3 + 6 + len(H22_JOINT_NAMES)
 FINAL_GRASP_TARGET_CONDITION_DIM = OBJECT_INDEX_DIM + FINAL_GRASP_TARGET_DIM
@@ -757,6 +759,7 @@ __all__ = [
     "POLICY_TAIL_DIM",
     "FEEDFORWARD_COMMAND_DIM",
     "FEEDFORWARD_COMMAND_KEY",
+    "FINGERTIP_ERROR_KEY",
     "FeedforwardCommandObservation",
     "FeedforwardCommandObservationCfg",
     "GOAL_ERROR_DIM",

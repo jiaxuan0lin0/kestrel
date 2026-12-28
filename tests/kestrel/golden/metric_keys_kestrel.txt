@@ -927,10 +927,10 @@ extras/log/Episode_Reward/grasp_stability_record
 extras/log/Episode_Reward/hand_command_over_limit_cost
 extras/log/Episode_Reward/hand_joint_load_cost
 extras/log/Episode_Reward/hand_object_force_cost
-extras/log/Episode_Reward/height_progress
 extras/log/Episode_Reward/kept_progress
 extras/log/Episode_Reward/ladder_milestone
 extras/log/Episode_Reward/lift_return_drop_cost
+extras/log/Episode_Reward/object_goal_progress
 extras/log/Episode_Reward/object_out_of_bounds
 extras/log/Episode_Reward/object_reach_progress
 extras/log/Episode_Reward/overload

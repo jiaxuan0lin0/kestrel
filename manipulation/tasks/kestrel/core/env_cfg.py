@@ -123,6 +123,9 @@ class TabletopHandEnvCfg(ManagerBasedRLEnvCfg):
     # The point-token table (shape/point_tokens.py; built by scripts/kestrel/build_point_token_table.py).
     point_token_table_path: str = str(POINT_TOKEN_TABLE_PATH)
 
+    def configure_observations(self) -> None:
+        """The observation groups that the task's options add; KestrelEnv calls it once the command line is applied."""
+
 
 OBJECT_PLACEMENTS = ("sharded", "replicated")
 """The values of ``object_placement`` (TabletopHandEnvCfg)."""

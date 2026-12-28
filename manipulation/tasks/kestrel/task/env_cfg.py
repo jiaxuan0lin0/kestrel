@@ -30,7 +30,10 @@ from manipulation.tasks.kestrel.core.constants import (
     HAND_OBJECT_SUSTAINED_LIMIT_N,
     HAND_OBJECT_INSTANT_LIMIT_N,
 )
+from manipulation.tasks.kestrel.core.mdp.target_hand_geometry import TargetHandGeometryObservationCfg
 from .state.task_state import KestrelTaskStateCfg
+from .mdp.commands import KestrelCommandsCfg
+from .mdp.fingertip_error import FingertipErrorObservationCfg
 from .mdp.observations import KestrelObservationsCfg
 from .mdp.reset import KestrelEventsCfg
 from .mdp.rewards import KestrelRewardsCfg
@@ -70,6 +73,7 @@ class KestrelEnvCfg(TabletopHandEnvCfg):
             feedforward_fight_cost_rate=0.0,
         )
     )
+    commands: KestrelCommandsCfg = KestrelCommandsCfg()
     observations: KestrelObservationsCfg = KestrelObservationsCfg()
     events: KestrelEventsCfg = KestrelEventsCfg()
     rewards: KestrelRewardsCfg = KestrelRewardsCfg()
@@ -78,6 +82,12 @@ class KestrelEnvCfg(TabletopHandEnvCfg):
     target_set: str = KESTREL_TARGET_SET
     requires_dataset_objects: bool = True
     target_artifacts: dict[str, str] = KESTREL_ARTIFACTS.copy()
+    # The actor also reads how far each fingertip is from its place in the target grasp (mdp/fingertip_error.py). A checkpoint
+    # resumes and plays with the setting it was trained with.
+    fingertip_error: bool = True
+    # Both roles' networks also read the hand of the target grasp at the object's surface (core/mdp/target_hand_geometry.py), for
+    # agent.entity_surface_tokens; a checkpoint is played with the setting that it was trained with.
+    target_hand_geometry: bool = True
 
     def __post_init__(self) -> None:
         # KestrelEnv calls ensure_configured_targets after Hydra applies the user's selection.
@@ -87,3 +97,7 @@ class KestrelEnvCfg(TabletopHandEnvCfg):
         # No tracking loss (the user 11-30, "把中断给我拿掉吧"): the 30 Hz frames, their 2.5 % dropout and the episode's
         # bias stay.
         disable_object_outages(self)
+
+    def configure_observations(self) -> None:
+        self.observations.fingertip_error = FingertipErrorObservationCfg() if self.fingertip_error else None
+        self.observations.target_hand_geometry = TargetHandGeometryObservationCfg() if self.target_hand_geometry else None

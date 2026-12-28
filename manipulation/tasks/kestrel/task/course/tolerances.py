@@ -17,10 +17,17 @@ import math
 from dataclasses import dataclass
 import torch
 from .ladder import FINAL_STAGE_TICK, TICKS_PER_LEVEL
-# The scale of the actor's remaining-height input (observations.LiftCommand) and of the critic's lift command and
-# remaining-height columns (lift.CRITIC_COLUMNS): 30 cm (the top of the 10-30 cm rise of 11-28 .. 11-30; 15 cm until
-# then).
-LIFT_FULL_RISE_M = 0.30
+# The unit of the networks' lengths to the object's goal: the actor's and the critic's goal columns (mdp/object_goal.py) and the
+# critic's position errors (lift.CRITIC_COLUMNS). A constant, about the root mean square of the way per axis (22 cm): these
+# columns pass no running normalizer.
+GOAL_UNIT_M = 0.20
+# The lift's ruler (the user 12-27), the same for every episode: stage k = 1 .. 10 (rows 11, 11.1 .. 11.8 and 12) allows the
+# object's position and rotation errors from its goal (state/goal_distance.py) band k between a reference and a final error -
+# 29.6, 22.0, 16.3, 12.1, 8.9, 6.6, 4.9, 3.6, 2.7, 2.0 cm and, from the reference below (pi), the palm's own B1 .. B10: 134.8,
+# 101.0, 75.6, 56.6, 42.4, 31.8, 23.8, 17.8, 13.4, 10.0 deg.
+GOAL_REFERENCE_POSITION_M = 0.40
+GOAL_FINAL_POSITION_M = 0.02
+GOAL_FINAL_ROTATION_RAD = math.radians(10.0)
 # The course's reference errors (11-24, the user: one constant pair for every target and episode): the palm position
 # 0.20 m and rotation pi, the actor's goal-progress references too (observations.ReferenceProgressObservation), and the
 # pads' way / angle reference.
@@ -114,6 +121,7 @@ def final_stage_mask(curriculum_level: torch.Tensor) -> torch.Tensor:
     return torch.isfinite(curriculum_level) & (curriculum_level * TICKS_PER_LEVEL >= FINAL_STAGE_TICK - 0.01)
 
 
-__all__ = ['COURSE_REFERENCE_POSITION_M', 'COURSE_REFERENCE_ROTATION_RAD', 'LIFT_FULL_RISE_M', 'PAD_ANGLE_BAND_RULE',
+__all__ = ['COURSE_REFERENCE_POSITION_M', 'COURSE_REFERENCE_ROTATION_RAD', 'GOAL_FINAL_POSITION_M',
+           'GOAL_FINAL_ROTATION_RAD', 'GOAL_REFERENCE_POSITION_M', 'GOAL_UNIT_M', 'PAD_ANGLE_BAND_RULE',
            'PAD_FINAL_POSITION_M', 'PAD_FINAL_ROTATION_RAD', 'PALM_FINAL_POSITION_M', 'PALM_FINAL_ROTATION_RAD',
            'CourseToleranceBounds', 'DEFAULT_COURSE_TOLERANCE_BOUNDS', 'band_size', 'final_stage_mask']

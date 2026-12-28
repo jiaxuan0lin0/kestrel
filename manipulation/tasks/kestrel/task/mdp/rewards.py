@@ -313,11 +313,12 @@ class KestrelRewardsCfg:
     contact_hold_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
                                              params={"term": "contact_hold_progress"})
     # Not paid: the seated depth, the reachability duration and the switch hold (removed on 12-02).
-    # The lift (the user 11-30, experiment 2's height guidance normalised; best_progress.py): the best-so-far height
-    # error |z - T| / dH at 15 per full rise from B10's confirmation through rows 11 .. 12 (cleared by a 2.5 cm regress;
-    # until 12-11 also by a put-back with any regress). No table-return cost (the user 11-30: "主流工作都没有这一项"). Until 12-02 also the first C's
-    # certificate (7.5 once), removed with C by the user.
-    height_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "height_progress"})
+    # The lift (the user 11-30, 12-27; best_progress.py): the best-so-far position and rotation errors of the object from its
+    # goal pose at 75 / m and 8 / rad from B10's confirmation through rows 11 .. 12 (each cleared by a regress of 2.5 cm or
+    # 12.5 deg; until 12-11 also by a put-back with any regress). No table-return cost (the user 11-30: "主流工作都没有这一
+    # 项"). Until 12-02 also the first C's certificate (7.5 once), removed with C by the user.
+    object_goal_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
+                                            params={"term": "object_goal_progress"})
     kept_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "kept_progress"})
     # The table region level (the user 11-30; best_progress.TABLE_REGION_RATE at the region's centre): the object kept
     # in the table's working region during the table phase.

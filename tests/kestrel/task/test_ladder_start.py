@@ -2,13 +2,14 @@
 12-07): a native start stands at its scanned row (ladder.start_top: the start pose by forward kinematics, reachable the
 highest B row prefix met, else the switch A10; otherwise A0; the support at t = 0 geometric on the centre) with A0's
 start window open (A0 held from the first interval passes unpaid), the current row's tensors are bound at the reset and
-the rise is drawn; its six start values (the target metrics' errors of the first state by forward kinematics, bit for
+the episode's goal pose is put into the world; its six start values (the target metrics' errors of the first state by forward kinematics, bit for
 bit) are staged and published for the critic's first ladder_context; a restore starts at its donor's h (those rows
-confirmed, unpaid), the window closed, and keeps its stored rise; the critic's ladder columns."""
+confirmed, unpaid), the window closed, and keeps its stored goal; the critic's ladder columns."""
 from __future__ import annotations
 
 import pytest
 import torch
+from isaaclab.utils.math import combine_frame_transforms, quat_apply, random_orientation
 
 from manipulation.tasks.kestrel.task.course import ladder
 from tests.kestrel.task.test_contract import tracker
@@ -28,6 +29,27 @@ def _placed(limits_rows):
     return t
 
 
+def _goals(t):
+    """Random goal poses in the frames of robot bases that stand off the world's origin, turned, and random up directions of
+    the resting objects; returns the goals."""
+    n = len(t.lift.goal_pose)
+    t._robot.data.root_link_pose_w.torch = torch.cat((torch.rand(n, 3), random_orientation(n, "cpu")), -1)
+    t._object_rest_up_axis_object = torch.nn.functional.normalize(torch.randn(n, 3), dim=-1)
+    t.lift.goal_pose.copy_(torch.cat((torch.rand(n, 3), random_orientation(n, "cpu")), -1))
+    return t.lift.goal_pose.clone()
+
+
+def _assert_bound(t, goal):
+    """The goals as they were; in the world the base's pose times them, with their tilt and the start's distance."""
+    lift, base = t.lift, t._robot.data.root_link_pose_w.torch
+    assert torch.equal(lift.goal_pose, goal)
+    world = torch.cat(combine_frame_transforms(base[:, :3], base[:, 3:], goal[:, :3], goal[:, 3:]), -1)
+    torch.testing.assert_close(lift.goal_pose_w, world, atol=1e-6, rtol=0)
+    up = quat_apply(goal[:, 3:], t._object_rest_up_axis_object)[:, 2]
+    torch.testing.assert_close(lift.goal_tilt_rad.cos(), up, atol=1e-6, rtol=0)
+    assert torch.equal(lift.start_distance, t.object_goal_error[:, 0]) and bool((lift.start_distance > 0.0).all())
+
+
 def test_the_start_errors_are_the_target_metrics_of_the_first_state():
     """start_errors reads the simulator's first state by forward kinematics: its palm columns are the target metrics'
     bit for bit; a non-unit palm quaternion is no valid state."""
@@ -43,8 +65,8 @@ def test_the_start_errors_are_the_target_metrics_of_the_first_state():
 def test_a_native_start_meeting_no_row_stands_at_a0_with_its_window_open():
     """The native start meeting no row (layout T, the user 11-30; D* beyond every depth band): h = h0 = 0, nothing
     confirmed or paid, A0's start window open, A0 bound before the first observation (the contact gate, no palm / pad gate, no finger part, no
-    coupling), the lift command H drawn and the target T = the robot base's height + H (the user 11-30: "用基座高度这样相对
-    固定"). The start's six values: staged by the start, untouched until the tracker reset that
+    coupling), the episode's goal pose in the world: the robot base's pose times it (the user 11-30 of the height: "用基座高度
+    这样相对固定"). The start's six values: staged by the start, untouched until the tracker reset that
     follows it has recorded the ending episode's metrics (they read the ENDED episode's values; Codex PLAN_D code review
     3, item 1), then published for the critic's first ladder_context (review 2, item 1); a restore stages nothing and
     closes the window."""
@@ -55,7 +77,7 @@ def test_a_native_start_meeting_no_row_stands_at_a0_with_its_window_open():
     errors[1, 4] = float("nan")
     t.start_errors = lambda ids: (errors[ids], torch.ones(len(errors[ids]), dtype=torch.bool))
     ids = torch.arange(n)
-    rise = t.lift.step_rise.clone()
+    goal = _goals(t)
     t.start_ladder(ids, torch.full((n,), ladder.START_SOURCE_NATIVE_HOVER))
     assert (t.ladder.h == 0).all() and (t.ladder.h0 == 0).all() and (t.ladder.confirmed_mask == 0).all()
     assert (t.ladder.paid_mask == 0).all() and (t.ladder.reach_step == -1).all() and (t.ladder.ended_h == 0).all()
@@ -63,10 +85,7 @@ def test_a_native_start_meeting_no_row_stands_at_a0_with_its_window_open():
     assert (t.episode_course_level == 1).all()
     assert t.episode_contact_gate.all() and not t.episode_palm_gate.any() and not t.episode_pad_gate.any()
     assert not t.episode_shape.any() and not t.episode_coupled.any()
-    assert not torch.equal(t.lift.step_rise, rise)
-    assert bool(((t.lift.step_rise >= 0.25) & (t.lift.step_rise <= 0.35)).all())
-    base = t._robot.data.root_link_pose_w.torch[:, 2]
-    assert torch.equal(t.lift.height_target, base.to(t.lift.height_target.dtype) + t.lift.step_rise)
+    _assert_bound(t, goal)
     for name in START_VALUES:
         getattr(t, name).fill_(7.0)                                     # the ended episode's values
     t.start_ladder(ids, torch.full((n,), ladder.START_SOURCE_NATIVE_HOVER))
@@ -163,14 +182,13 @@ def test_the_critics_first_support_reads_the_start_pose():
     assert t.ladder.step_supported.tolist() == [True, False]
 
 
-def test_a_restore_starts_at_its_donors_h_and_keeps_its_rise():
+def test_a_restore_starts_at_its_donors_h_and_keeps_its_goal():
     t = _placed([0.0, 0.0, 0.0])
-    t.lift.step_rise.fill_(0.07)
-    rise = t.lift.step_rise.clone()
+    goal = _goals(t)
     table = t._ladder_table
     donor = torch.tensor([0, 5, table.final_hold_row])
     t.start_ladder(torch.arange(3), ladder.START_SOURCE_POOL, donor_h=donor)
-    assert torch.equal(t.lift.step_rise, rise)
+    _assert_bound(t, goal)
     assert torch.equal(t.ladder.h, donor) and torch.equal(t.ladder.h0, donor)
     assert t.ladder.confirmed_mask.tolist() == [0, (1 << 5) - 1, (1 << table.final_hold_row) - 1]
     assert (t.ladder.paid_mask == 0).all() and (t.ladder.reach_step == -1).all()
@@ -278,6 +296,9 @@ def test_restored_episodes_stay_out_of_the_block_and_start_monitors(monkeypatch,
 
         def _ladder_row_labels(self, env):
             return layout.labels()
+
+        def _near_capable_slots(self):
+            return torch.ones(len(self._selected_target_ids), dtype=torch.bool)
 
     env, cfg, _, t = _dataset_env(monkeypatch, tmp_path, [0, 1] * 3)
     env.extras, env.common_step_counter = {"log": {}}, 0

@@ -521,6 +521,18 @@ class LeaderFollowerUpdate:
                     old_actions_log_prob=old_log_prob,
                     old_distribution_params=tuple(part[times, lanes] for part in st.distribution_params))
 
+    @contextlib.contextmanager
+    def part(self, lanes: slice):
+        """The current sequence minibatch's labels of its lanes ``lanes`` alone (KestrelPPO._accumulated_update)."""
+        whole = self.current_blocks, self.current_old_log_prob, self.current_valid, self.current_returns
+        blocks, old_log_prob, valid, returns = whole
+        self.current_blocks, self.current_valid, self.current_returns = blocks[:, lanes], valid[:, lanes], returns[:, lanes]
+        self.current_old_log_prob = old_log_prob.view(len(blocks), -1)[:, lanes].reshape(-1)
+        try:
+            yield
+        finally:
+            self.current_blocks, self.current_old_log_prob, self.current_valid, self.current_returns = whole
+
     def _groups(self):
         for index in range(self.config.blocks):
             yield f"block{index}", self.current_blocks == index

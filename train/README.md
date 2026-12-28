@@ -4,7 +4,7 @@ For everyone who starts a training, on one GPU, one machine or many. On a Slurm 
 fresh clone to the trained policy ([details](#3-train)):
 
 ```bash
-git clone https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
+git clone https://github.com/jiaxuan0lin0/kestrel && cd kestrel
 # set the nodes, GPUs, time and name at the top of train/job.sbatch, then
 sbatch train/job.sbatch
 ```
@@ -31,7 +31,7 @@ train/launch.sh --name first --updates 200000 -- --target-set tabletop_restmodes
 ## 1. Install
 
 ```bash
-git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
+git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel && cd kestrel
 uv sync --extra cu130
 source .venv/bin/activate      # do not use `uv run`: without --extra cu130 it replaces PyTorch
 ```
@@ -60,11 +60,12 @@ different numbers of GPUs. On one machine, the command at the top is all you nee
 
 | Card | Environments per GPU | Why |
 | --- | --- | --- |
-| RTX 5090, 32 GB | 8,192 (default) | 27.5 GB in use |
-| B300, 288 GB | `--envs 16384` | Fills the GPU's computing power; memory is not the limit |
+| RTX 5090, 32 GB | 8,192 (default) | 27.3 GB in use with 10 objects |
+| B200, 180 GB | `--envs 16384` | About 140 GB with all 1,000 objects of `tabletop` on every card (estimated, not measured) |
+| B300, 288 GB | `--envs 16384` | The same; memory is not the limit |
 
-With many cards, let every one hold all objects: `-- env.object_placement=replicated`. By default the objects are divided
-among the cards, which suits cards with less memory; [docs/object_placement.md](../docs/object_placement.md) compares both.
+On B200 and B300 cards, let every one hold all objects: `-- env.object_placement=replicated`, as `job.sbatch` does. The sampler
+then moves practice between all of them. By default the objects are divided among the cards, which suits cards with less memory; [docs/object_placement.md](../docs/object_placement.md) compares both.
 
 **Slurm.** Set the nodes, GPUs, time and the name of the run at the top of [`job.sbatch`](job.sbatch), then submit it from
 the repository:
@@ -125,25 +126,24 @@ A run with `env.object_placement=replicated` continues on any number of GPUs and
 To continue on another machine, or from a checkpoint of before the project was renamed, see
 [docs/TRAINING.md](../docs/TRAINING.md#move-a-run-to-another-machine).
 
-## 5. Check that it reproduces our results
+## 5. Compare a run with ours
 
-Do this once on a new cluster, with 65,536 environments in total, whatever the number of GPUs (for example 8 x 8,192 or
-4 x 16,384):
-
-```bash
-train/launch.sh --name reproduce --updates 2100
-python train/compare_curve.py runs/reproduce
-```
-
-The reference run used today's defaults, so no options are needed. Our curve, in percent of finished episodes:
+Our curve comes from a small run with today's defaults: 100 grasps of 10 objects from the default target set, 4 GPUs with 8,192
+environments each. In percent of finished episodes:
 
 | Update | Reached the object (A10) | Grasp held on the table (B10) | Final success |
 | --- | --- | --- | --- |
-| 500 | 85.8 | 10.5 | 4.0 |
-| 1,000 | 89.5 | 16.5 | 9.3 |
-| 1,500 | 90.0 | 25.1 | 15.5 |
-| 2,000 | 90.2 | 29.2 | 19.2 |
+| 500 | 83.3 | 17.6 | 0.0 |
+| 1,000 | 91.8 | 33.1 | 10.9 |
+| 1,600 | 92.7 | 43.8 | 25.7 |
 
-Two runs with the same settings, from an earlier version, differed by up to 1 point at update 900. Differences above 3
-points at update 2,000 are a reason to look for a cause before a long run. More environments learn faster per update, so
-the curve only holds for 65,536.
+It is one run. To repeat it, with the data of the default set (they are not in the public dataset):
+
+```bash
+train/launch.sh --name reproduce --updates 1700 --gpus 4 -- \
+    --targets "$(cat train/reference/targets_100grasps.txt)" env.object_placement=replicated
+python train/compare_curve.py runs/reproduce
+```
+
+Two runs with the same settings, from an earlier version, differed by up to 1 point at update 900. A run on `tabletop` has 400
+times as many grasps, so its curve is another one; the first sign that it learns is A10.

@@ -30,7 +30,8 @@ def _ladder_env(monkeypatch, layout=LAYOUT, blocks=None, **params):
     ladder = SimpleNamespace(layout=layout, K=layout.K,
                              **{name: torch.zeros(N, **LONG) for name in
                                 ("ended_target", "ended_h", "ended_h0", "ended_paid", "ended_paid_mask",
-                                 "ended_source")},
+                                 "ended_source", "ended_given")},
+                             switch_due=torch.zeros(N, dtype=torch.bool),
                              ended_final=torch.zeros(N, dtype=torch.bool), ended_failed=torch.zeros(N, dtype=torch.bool),
                              ended_timeout=torch.zeros(N, dtype=torch.bool))
     tracker = SimpleNamespace(ladder=ladder)
@@ -181,6 +182,66 @@ def test_an_ended_episode_counts_in_its_own_block_and_an_unfinished_one_nowhere(
     assert row[0, bf.cohort.STARTS].item() == 4.0 and row[0, bf.cohort.NUMERATOR].item() == 4.0
     assert row[1].sum().item() == 0.0 and term.counters.cohorts[1:].sum().item() == 0.0
     assert term.episodes.first_paid.tolist() == [-1] * 4 + [1] * 4  # the leader's running episodes latched it
+
+
+def test_an_episode_with_later_goals_is_settled_once_where_it_reaches_the_first(monkeypatch):
+    """Lanes 0 - 4 reach their first goal 150 steps after their start. 0 is given later goals and ends about 2,000 steps
+    after its start, 1 fails and 2 times out on the way to a later goal; at the first arrival the solver fault ends 3 and
+    the time is up for 4. Each of 0, 1, 2 and 4 is one start and one success of its own cohort and no waiting path; the
+    ends of 0 - 2 add to no cohort and no failure, also not to the cohort whose slot is in use then; 1 pays its tail."""
+    env, term, ladder, _ = _ladder_env(monkeypatch, initial_g=1.0, initial_cost_rate=1.5)
+    terms = env.termination_manager
+    terms.values["solver_fault"] = torch.zeros(N, dtype=torch.bool)
+    terms.active_terms = list(terms.values)
+    kappa, lane = 1.5 - term.delta, lambda *lanes: [n in lanes for n in range(N)]
+    counts = lambda: term.counters.cohorts.sum((0, 1))[:bf.cohort.EARNED_FAILED + 1].tolist()
+    # The other lanes' episodes do not end in this test (their clocks stand still).
+    others = torch.tensor(lane(5, 6, 7))
+
+    def step(**flags):
+        reward = _step(env, term, **flags)
+        env.episode_length_buf[others] = 1
+        return reward
+
+    for _ in range(149):
+        step(cost_rate=0.4)
+    assert env.episode_length_buf[:5].tolist() == [150] * 5 and counts() == [0.0] * 6
+    # The first arrival: every row paid; the rows' snapshot stays as it is from here on.
+    arrived = torch.tensor(lane(0, 1, 2, 3, 4))
+    for name, value in (("ended_h", K), ("ended_paid", K), ("ended_paid_mask", (1 << K) - 1), ("ended_final", True)):
+        getattr(ladder, name)[arrived] = value
+    ladder.switch_due[:4] = True
+    step(solver_fault=lane(3), time_out=lane(4))
+    # In the cohort of update 0: numerator, starts, earned, final hold, final, earned and failed.
+    assert term.counters.cohorts[0, 0, :6].tolist() == counts() == [4.0, 4.0, 4.0, 4.0, 4.0, 0.0]
+    assert term.counters.waits.sum().item() == 0.0
+    ladder.switch_due[:] = False
+    ladder.ended_given[:3] = 1
+    for name in ("ended_h", "ended_paid", "ended_paid_mask", "ended_final"):
+        getattr(ladder, name)[3:5] = 0
+    others[3:5] = True
+    # The switch leaves 60 steps for the next goal; it is given again and again to lane 0.
+    clock = H - 60
+    env.episode_length_buf[:3] = clock
+    for _ in range(9):
+        step(cost_rate=0.4)
+    reward = step(hand_object_overload=lane(1))
+    tail = discounted_tail_table(H, DT, DISCOUNT, 1.0)[H - (clock + 9)].item()
+    assert reward[1].item() == pytest.approx(kappa * tail, rel=1e-6) and reward[[0, 2]].tolist() == [0.0, 0.0]
+    assert counts() == [4.0, 4.0, 4.0, 4.0, 4.0, 0.0] and term.counters.failures.sum().item() == 0.0
+    others[1] = True
+    step(time_out=lane(2))
+    assert term.counters.waits.sum().item() == 0.0 and term.schedule.time_out_window.sum().item() == 0.0
+    others[2] = True
+    while term.schedule.steps < 2001:
+        env.episode_length_buf[0] = clock
+        step()
+    # The own cohort was read long ago (four starts, four successes), its slot is in use again.
+    assert term.schedule.update == 500 and term.cohort_slots < 60
+    assert term.schedule.success_share.item() == pytest.approx(1.0) and counts() == [0.0] * 6
+    ladder.ended_given[0] = 10
+    step(success=lane(0))
+    assert counts() == [0.0] * 6 and term.counters.waits.sum().item() == 0.0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")

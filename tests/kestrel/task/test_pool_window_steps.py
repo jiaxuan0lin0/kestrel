@@ -166,6 +166,34 @@ def test_a_recorded_window_holds_the_steps_before_its_frame(recorded, name):
     _check(runtime, row)
 
 
+def test_the_start_memory_is_the_boundarys_in_every_phase_of_the_rollout():
+    """The recorder's ring keeps no start memory: a frame takes it from its boundary's snapshot when it is adopted (a
+    milestone at once, a fallback HOLD steps later) or staged (a terminal frame). Every phase of the rollout for each kind,
+    with episodes that began before the window and inside it: the right snapshot (_check), also in the last step before the
+    next boundary overwrites it."""
+    lanes, kinds = [], ("milestone", "fallback", "terminal")
+    before = Episode(5 * CADENCE, lifted=((0, 5 * CADENCE),))        # nothing recorded, then an episode at a boundary
+    for phase in range(CADENCE):
+        for index in (3, 17, 40):                                    # inside the first window, just behind it, far behind
+            frame = index + phase
+            lanes += [(before, Episode(frame + HOLD + 5, paid=(frame,))), (before, Episode(frame + HOLD + 5, errors={frame: 0.1})),
+                      (before, Episode(frame, paid=(frame,)))]
+    runtime, rows = _record(lanes)
+    burn, ages, zero = runtime.burn_in, {kind: set() for kind in kinds}, 0
+    assert burn.boundaries == 3
+    for lane in range(len(lanes)):
+        kind, row = kinds[lane % 3], rows[lane, 1]
+        assert row["step"] - row["start"] == (3, 17, 40)[lane // 3 % 3] + lane // 9 and bool(row["milestone"]) == (kind != "fallback")
+        _check(runtime, row)
+        length = int(runtime.state_codec.window_length(row["states"][None]))
+        if length < row["step"] - row["start"]:                      # from a boundary: its age when the frame took it
+            ages[kind].add(length + (HOLD if kind == "fallback" else 0))
+        zero += length == row["step"] - row["start"]
+    assert ages["milestone"] == ages["terminal"] == set(range(K, K + CADENCE)) and zero > 30
+    # The oldest: a step before the snapshot's slot is written again, boundaries x CADENCE steps after it.
+    assert ages["fallback"] == set(range(K + HOLD, K + CADENCE + HOLD)) and max(ages["fallback"]) == 3 * CADENCE - 2
+
+
 def test_every_window_of_a_random_stream_holds_the_steps_before_its_frame():
     """Episodes with random lengths, lifts, payments and errors: every staged row, of either kind."""
     generator = torch.Generator().manual_seed(7)

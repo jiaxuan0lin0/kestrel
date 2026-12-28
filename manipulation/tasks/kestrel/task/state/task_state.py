@@ -33,6 +33,8 @@ from manipulation.tasks.kestrel.core.sensing.pose_metrics import (
     quaternion_geodesic_error_rad,
 )
 from manipulation.tasks.kestrel.task.course.tolerances import (
+    GOAL_FINAL_POSITION_M,
+    GOAL_FINAL_ROTATION_RAD,
     PALM_FINAL_POSITION_M,
     PALM_FINAL_ROTATION_RAD,
     CourseToleranceBounds,
@@ -40,9 +42,9 @@ from manipulation.tasks.kestrel.task.course.tolerances import (
 from manipulation.tasks.kestrel.task.course.tolerances import final_stage_mask
 from manipulation.tasks.kestrel.task.course.lift import (
     EVENT_COLUMNS as LIFT_EVENT_COLUMNS,
+    GOAL_TILT_CLASSES,
     LIFT_CARRY_WINDOW_S,
     LIFT_EVENT_WINDOW_S,
-    LIFT_HEIGHT_BAND_M,
     SET_DOWN_WINDOW_S,
     LiftState,
 )
@@ -98,13 +100,11 @@ from manipulation.tasks.kestrel.core.task_state.tracker import (
 from ..safety.arm_contacts import ArmContactMonitor, arm_contact_rows
 from ..safety.table_force_cost import TableForceExcess
 from ..safety.safety_tick import SafetyTick
-from .centroid_height import CentroidHeight
+from .goal_distance import GoalErrors, goal_errors_reference
 from .start_window import NOT_HELD_CHECK_S, NOT_HELD_RUN_S, START_WINDOW_S, StartWindowLog
 from manipulation.tasks.kestrel.core.task_state.final_band import FinalBandReference
 
 DROP_GRACE_TIME_S = 0.15
-# Rise bands of the per-target lift metrics (name, above, up to) [m]; both lift stages draw their height from 1-15 cm.
-LIFT_RISE_BANDS_M = (("20_25cm", 0.0, 0.25), ("25_30cm", 0.25, 0.30), ("30_35cm", 0.30, math.inf))
 # Possession semantics of the success gates (core tracker reference_possession_of): recorded in the stage contract.
 from manipulation.tasks.kestrel.core.task_state.tracker import (  # noqa: E402
     POSSESSION_SEMANTICS,
@@ -316,7 +316,8 @@ class KestrelTaskState(TaskStateTracker):
 
     # The fused physics-tick kernels (built on first use on CUDA; _fused_tick_kernels False keeps the torch steps).
     _fixed_lift_tick_kernel = None
-    _fixed_centroid_height = None
+    _fixed_goal_errors = None
+    _fixed_goal_binding = None
     _fixed_target_metrics_kernel = None
     _fixed_tick_kernels = None
     # The fused episode metrics at a reset (episode_metrics_kernel.py; built on first use on CUDA).
@@ -564,6 +565,10 @@ class KestrelTaskState(TaskStateTracker):
         if not self.support_rule:
             # Supported from the first observation on, not only from the first control boundary (Codex round 2).
             self.ladder.step_supported.fill_(True)
+        # The goals after an episode's first one (course/next_goal.py).
+        from ..course.next_goal import NextGoals
+
+        self.next_goals = NextGoals(env.num_envs, env.device)
         self._ladder_table = layout.table(env.device)
         # The palm position metric (palm_points.py): None for the wrist's distance, the six-point m6 launch otherwise;
         # the wrist's distance is kept for the logs either way.
@@ -596,8 +601,12 @@ class KestrelTaskState(TaskStateTracker):
         # The ladder's TensorBoard summaries (ladder.LadderEpisodeLog; the runner binds it with the logger, none
         # without one).
         self.ladder_log = None
-        # The episodes' charged RETURNs / DROPs by phase (lift.LiftEventLog; bound by the runner like the ladder's log).
+        # The episodes' charged RETURNs / DROPs by phase and their success by goal (lift.LiftEventLog, lift.GoalLog; bound
+        # by the runner like the ladder's log).
         self.lift_event_log = None
+        self.goal_log = None
+        # How the episodes went on after their first goal (next_goal_log.NextGoalLog; bound by the runner likewise).
+        self.next_goal_log = None
         # The best-so-far ledger (best_progress.py; a plain object, built by the first best-so-far reward term or the
         # critic's gap observation).
         self.best_progress = None
@@ -845,12 +854,12 @@ class KestrelTaskState(TaskStateTracker):
         the user 11-30, as T5 since 12-07: the start pose by forward kinematics, no contact report, no hold, unpaid -
         reachable, its effective reference depth D* within 5 mm, the highest B row its palm and pad bands meet or the
         switch A10 (ladder A passed), otherwise A0, whose confirmation passes the depth rows its interval meets) with
-        A0's start window open (A0 held from the first interval on passes unpaid) and the episode's
-        lift command H is drawn (lift.LiftState.draw_rise). A continuation-pool restore (``source`` START_SOURCE_POOL,
-        ``donor_h`` (M,) int64 the frame's donor h, 0 .. the final-hold row): h = h0 = donor_h - every row the donor
-        passed stays passed, unpaid (the donor's continuation, appendix R2 (3)); the window closed - and the stored H
-        stays. Either way every hold count is 0, the height target and the actor's command are the robot base's height
-        + H (lift.LiftState.bind_targets, robot_base_height_m) and the current row's tensors are bound (bind_row)."""
+        A0's start window open (A0 held from the first interval on passes unpaid); the reset has drawn the episode's goal
+        pose (goal_pose.GoalSampler). A continuation-pool restore (``source`` START_SOURCE_POOL, ``donor_h`` (M,) int64
+        the frame's donor h, 0 .. the final-hold row): h = h0 = donor_h - every row the donor passed stays passed, unpaid
+        (the donor's continuation, appendix R2 (3)); the window closed - and the goal is the stored episode's. Either way
+        every hold count is 0, the goal is put into the world from the episode's robot base (goal_pose.GoalBinding) and
+        the current row's tensors are bound (bind_row)."""
         ids = row_index(env_ids)
         table = self._ladder_table
         if donor_h is None:
@@ -870,7 +879,6 @@ class KestrelTaskState(TaskStateTracker):
             # read the buffers (review 3, item 1). A restore refreshes them itself (continuation_pool runtime).
             self._start_values[ids] = errors.to(self._start_values.dtype)
             fill_rows(self._start_values_pending, ids, True)
-            self.lift.draw_rise(ids)
         else:
             if not (isinstance(source, int) and source == START_SOURCE_POOL):
                 raise ValueError("A start with a donor's h is a continuation-pool restore (START_SOURCE_POOL).")
@@ -882,8 +890,9 @@ class KestrelTaskState(TaskStateTracker):
             # The critic's first observation reads the restored pose's support (the one geometric test).
             restored = object_supported_reference(self.object_centre_xy(ids), self.object_centre_height(ids))
             self.ladder.step_supported[ids] = restored if self.support_rule else torch.ones_like(restored)
-        # The height target and the actor's command: the episode's base height + H (the user 11-30).
-        self.lift.bind_targets(ids, self.robot_base_height_m(ids))
+        # The goal in the world: the episode's robot base times it.
+        self.goal_binding(ids, self.lift, self._robot.data.root_link_pose_w.torch, self._asset.data.root_link_pose_w.torch,
+                          self._object_rest_up_axis_object)
         self.bind_row(ids)
 
     def start_errors(self, env_ids) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1016,7 +1025,8 @@ class KestrelTaskState(TaskStateTracker):
             interval_loaded=ladder.interval_loaded.clone(), interval_loaded_any=ladder.interval_loaded_any.clone(),
             interval_supported=ladder.interval_supported.clone(), interval_contact=ladder.interval_contact.clone(),
             interval_pads=ladder.interval_pads.clone(),
-            interval_hold=lift.interval_hold.clone(), lift_active=lift.active.clone(), failed=failed,
+            interval_hold=lift.interval_hold.clone(), interval_goal=lift.interval_goal.clone(),
+            goal_error=self.object_goal_error.clone(), lift_active=lift.active.clone(), failed=failed,
             timeout=timeout, s2_qualified_seen=self.contact_memory.ever_qualified.clone(),
             s2_full=self.contact_memory.s2_run >= self.contact_memory.hold_ticks,
             possession=self.current_possession.clone())
@@ -1061,9 +1071,11 @@ class KestrelTaskState(TaskStateTracker):
             # count since 12-11), all of them where the row is paid, none on a failure step.
             ladder.pay_holds(failed)
             # The ended-episode snapshot of the fixed-final certificate (A15 (3)): the boundary tick's reference
-            # possession is the episode's own row's (the switch rebinds the level after it).
-            self.ended_fixed_final.copy_(self._fixed_final(self.boundary_reference_possession))
-            self.ended_fixed_final_alt.copy_(self._fixed_final(self.boundary_reference_possession, alt=True))
+            # possession is the episode's own row's (the switch rebinds the level after it). It stays the first arrival's,
+            # as the ladder's snapshot does.
+            first_goal = ladder.ended_given == 0
+            for ended, alt in ((self.ended_fixed_final, False), (self.ended_fixed_final_alt, True)):
+                ended.copy_(torch.where(first_goal, self._fixed_final(self.boundary_reference_possession, alt=alt), ended))
             if kernel is not None:
                 kernel.coupling_log()
             else:
@@ -1082,11 +1094,14 @@ class KestrelTaskState(TaskStateTracker):
         switched = ladder.step_delta_paid > 0
         lifting = lift.active.clone()
         self._bind_switched(switched)
-        # B10's confirmation (a lift row bound from below: h reached the final-hold row, no failure) starts the lift: the
-        # rise T - z_obj and the tilt reference at this boundary (lift.LiftState.start_lift). Until 12-02 the success-
-        # hold clock restarted here for C0's own 0.2 s.
+        # B10's confirmation (a lift row bound from below: h reached the final-hold row or a lift row above it, no failure)
+        # starts the lift - the tilt reference at this boundary (lift.LiftState.start_lift) - and the records of the way to
+        # the goal at the object's errors there (start_goal). Until 12-02 the success-hold clock restarted here for C0's own
+        # 0.2 s.
         palm = self._robot.data.body_link_pose_w.torch[:, self._grasp_palm_body_id]
-        lift.start_lift(lift.active & ~lifting, self.lift_object_height_m, palm[:, 3:7])
+        started = lift.active & ~lifting
+        lift.start_lift(started, palm[:, 3:7])
+        lift.start_goal(started, inputs.goal_error)
         return switched
 
     def _log_memory_coupling(self) -> None:
@@ -1597,12 +1612,6 @@ class KestrelTaskState(TaskStateTracker):
             safety.severe_table_collision_latched | safety.excessive_object_contact_latched,
             loaded, self.current_identity_possession, supported, self.current_pad_pair, above)
 
-    def robot_base_height_m(self, env_ids) -> torch.Tensor:
-        """(M,) the robot base's (fr3_link0, the articulation's root) world height [m] after the start's write - the
-        table-height draw moves it by -dh (core/mdp/arm_reset.py), a restore writes the stored episode's: the anchor of
-        the lift target T (lift.LiftState.bind_targets)."""
-        return self._robot.data.root_link_pose_w.torch[env_ids, 2]
-
     def object_centre_height(self, env_ids=None) -> torch.Tensor:
         """(N,) or (M,) the object's centre - its root link origin - height above the table top [m] (the support and the
         out-of-bounds fall rule, table_support.py)."""
@@ -1616,15 +1625,33 @@ class KestrelTaskState(TaskStateTracker):
         ids = slice(None) if env_ids is None else env_ids
         return (self._asset.data.root_link_pose_w.torch[ids, :2] - self._env.scene.env_origins[ids, :2])
 
-    def _record_episode_metrics(self, ids, counted: torch.Tensor) -> None:
-        """The ending episodes' metrics (of the episodes ``counted``): the fused launches (episode_metrics_kernel.py,
-        the mask on the device) where they apply - the training layout with the runner's per-target accumulator -, the
-        torch steps otherwise."""
+    def _episode_metrics_kernel(self):
         kernel = self._fixed_episode_metrics_kernel
         if kernel is None and self._fused_tick_kernels and self.final_pose_eligible.is_cuda:
             from .episode_metrics_kernel import EpisodeMetricsKernel
 
             kernel = self._fixed_episode_metrics_kernel = EpisodeMetricsKernel(self)
+        return kernel
+
+    def exchange_goals(self, sampler) -> None:
+        """Every control step, after its rewards and resets and before its observations (mdp/commands.py): the next goal
+        where the object reached its goal at this boundary and goals are left (course/next_goal.py), drawn by ``sampler``
+        (goal_pose.GoalSampler); before it the metrics of the episodes for which that goal was the first."""
+        kernel = self._episode_metrics_kernel()
+        if kernel is not None:
+            kernel.keep()
+        self.next_goals.exchange(self, sampler)
+
+    def _record_episode_metrics(self, ids, counted: torch.Tensor) -> None:
+        """The ending episodes' metrics (of the episodes ``counted``): the fused launches (episode_metrics_kernel.py,
+        the mask on the device) where they apply - the training layout with the runner's per-target accumulator -, the
+        torch steps otherwise. The later goals' log reads the episode's end; everything after it the first goal's
+        (course/next_goal.py)."""
+        if self.next_goal_log is not None:
+            self.next_goal_log.add(row_index(ids), counted.to(torch.float64))
+        if self.best_progress is not None:
+            self.next_goals.give_back(ids, self)
+        kernel = self._episode_metrics_kernel()
         if kernel is not None and kernel.applies(ids):
             kernel(ids, counted)
             return
@@ -1847,17 +1874,19 @@ class KestrelTaskState(TaskStateTracker):
         metric, other = ("six", "wrist") if self._palm_point_error is not None else ("wrist", "six")
         target_values[f"final_certificate_{metric}_success_rate"] = self.ended_fixed_final[ids]
         target_values[f"final_certificate_{other}_success_rate"] = self.ended_fixed_final_alt[ids]
-        # The lift (lift.py), of the episode that just ended: shares over all its target's episodes; times and rises are
+        # The lift (lift.py), of the episode that just ended: shares over all its target's episodes; times and distances are
         # 0 where the event did not happen (divide by the matching share). The contiguous diagnostic is the lift rows';
         # the carry, the lift-off and the height every row's.
         lift = self.lift
         if self.lift_event_log is not None:
             self.lift_event_log.add(row_index(ids))
+        if self.goal_log is not None:
+            self.goal_log.add(row_index(ids))
         # The episode confirmed B10 (the ladder's snapshot: the reset has already bound the next episode's band).
         lifted = self.ladder.ended_h[ids] >= self._ladder_table.final_hold_row
         success = ended_success
         # The ended episode's last tick (the reset has rebound the object and the target for the next one).
-        object_error = lift.height_error[ids]
+        position, turn = lift.goal_error[ids].unbind(-1)
         target_values.update({
             "lift_episode_rate": lifted,
             # The endpoint's pose / hand at the final bands.
@@ -1866,16 +1895,14 @@ class KestrelTaskState(TaskStateTracker):
             "lift_off_rate": lift.lifted_off[ids],
             "lift_success_rate": success,
             "lift_no_success_rate": lifted & ~success,
-            # The final stage's rise dH above the grasp height (every episode draws one; only the final stage's hold
-            # requires it).
-            "lift_commanded_rise_m": torch.where(lifted, lift.episode_step_rise[ids],
-                                                 torch.zeros_like(lift.episode_step_rise[ids])),
             # Every episode: the held object off the table through the carry window at the end.
             "lift_off_table_at_end_rate": lift.off_table_steps[ids] >= lift.carry_ticks,
             "lift_carried_share_at_end": lift.carried_share[ids],
             "lift_best_rise_m": lift.best_rise[ids],
-            # The height error of the object's surface centroid |z_obj - T| [m] at the ending tick (best_progress.py's quantity).
-            "lift_height_error_at_end_m": lift.height_error[ids],
+            # The object's position error [m] and rotation error [rad] from its goal pose at the ending tick (row 12 needs
+            # both within its tolerances); 0 without B10's confirmation.
+            "lift_goal_position_at_end_m": torch.where(lifted, position, torch.zeros_like(position)),
+            "lift_goal_rotation_at_end_rad": torch.where(lifted, turn, torch.zeros_like(turn)),
             # The old contiguous judge (the user 12-11, a diagnostic): the success with row 12's 12 qualifying intervals
             # consecutive.
             "lift_contiguous_success_rate": self.ladder.ended_final_contiguous[ids],
@@ -1886,18 +1913,17 @@ class KestrelTaskState(TaskStateTracker):
             "lift_success_after_start_s": torch.where(
                 success & lifted, lift.time_s[ids] - lift.start_time_s[ids], torch.zeros_like(lift.time_s[ids])),
             "lift_max_tilt_rad": lift.max_tilt_rad[ids],
-            # The end against the episode's height target (row 12's window needs it within the band):
-            # |z_obj - T| of the object's surface centroid (PLAN_D addendum B 2); 0 before B10's confirmation.
-            "lift_height_error_at_end_m": torch.where(lifted, object_error, torch.zeros_like(object_error)),
-            "lift_height_band_at_end_rate": lifted & (object_error <= LIFT_HEIGHT_BAND_M),
+            "lift_goal_band_at_end_rate": (lifted & (position <= GOAL_FINAL_POSITION_M)
+                                           & (turn <= GOAL_FINAL_ROTATION_RAD)),
         })
-        # The final stage's episodes (every episode draws a height since 11-20): success by height band = success share /
-        # episode share.
-        rise = lift.episode_step_rise[ids]
-        for name, low, high in LIFT_RISE_BANDS_M:
-            band = (rise > low) & (rise <= high) & lifted
-            target_values[f"lift_rise_{name}_episode_rate"] = band
-            target_values[f"lift_rise_{name}_success_rate"] = band & success
+        # The episodes that reached the lift by the tilt of their goal: a class's success = its success share / episode
+        # share.
+        tilt, low = lift.episode_goal_tilt_rad[ids], -math.inf
+        for name, high in GOAL_TILT_CLASSES:
+            band = (tilt > low) & (tilt <= high) & lifted
+            target_values[f"lift_tilt_{name}_episode_rate"] = band
+            target_values[f"lift_tilt_{name}_success_rate"] = band & success
+            low = high
         # exp/side-lift-20261115: the side-realized witnesses at the ending, every arm and stage (shares over the
         # target's episodes; fingers without reference rows read 0): per finger side-realized, two side-realized
         # reference fingers, a reference finger loaded on the wrong side.
@@ -1929,7 +1955,7 @@ class KestrelTaskState(TaskStateTracker):
         best = [] if self.best_progress is None else self.best_progress.reset_rows()
         return [
             *self.contact_memory.reset_rows(), (self.memory_q_previous, False), (self.fall_clawback_balance, 0.0),
-            *best, *self.lift.reset_rows(),
+            *best, *self.lift.reset_rows(), *self.next_goals.reset_rows(),
             *((getattr(self, name), 0) for name in (
                 "current_finger_loads_n", "current_direction_score", "current_direction_valid",
                 "current_side_realized", "current_pad_pair", "object_table_contact_after_prelift_time_s",
@@ -2105,22 +2131,31 @@ class KestrelTaskState(TaskStateTracker):
         return data.body_link_pose_w.torch[:, self._end_effector_body_id, 2] - data.root_link_pose_w.torch[:, 2]
 
     @property
-    def centroid_height(self) -> CentroidHeight:
-        """The height of the objects' surface centroids at a root pose (centroid_height.py): the catalog's live index into
-        the shape table's centroids."""
-        if self._fixed_centroid_height is None:
-            self._fixed_centroid_height = CentroidHeight(self._object_catalog.global_env_object_index_int32,
-                                                         policy_shape_table(self._env).centroid_m)
-        return self._fixed_centroid_height
+    def goal_errors(self) -> GoalErrors:
+        """The errors of the objects from their goal poses (goal_distance.py): the catalog's live index into the shape
+        table's centroids."""
+        if self._fixed_goal_errors is None:
+            self._fixed_goal_errors = GoalErrors(self._object_catalog.global_env_object_index_int32,
+                                                 policy_shape_table(self._env).centroid_m)
+        return self._fixed_goal_errors
 
     @property
-    def lift_object_height_m(self) -> torch.Tensor:
-        """The object's simulated world height z_obj [m], (N,): the height of its surface centroid (the user 12-25; until
-        then its recorded origin's), the one height the lift reads - the rise at B10's confirmation, the height error, the
-        windows' tolerances, the height record, the critic's lift command and lift context (lift.py). One launch per read,
-        valid until the next one; the kernels that hold the object's pose evaluate the same expression themselves
-        (centroid_height.py)."""
-        return self.centroid_height(self._asset.data.root_link_pose_w.torch)
+    def goal_binding(self):
+        """The launch that puts the episodes' goals into the world at their start (goal_pose.GoalBinding)."""
+        if self._fixed_goal_binding is None:
+            from ..course.goal_pose import GoalBinding
+
+            errors = self.goal_errors
+            self._fixed_goal_binding = GoalBinding(errors.slot, errors.centroid_m)
+        return self._fixed_goal_binding
+
+    @property
+    def object_goal_error(self) -> torch.Tensor:
+        """(N, 2) the simulated object's position error [m] and rotation error [rad] from its goal pose now, the one measure
+        the lift reads - at B10's confirmation, for the rows' tolerances, the progress records and the critic's lift context
+        (lift.py). One launch per read, valid until the next one; the kernels that hold the object's pose evaluate the same
+        expression themselves (goal_distance.py)."""
+        return self.goal_errors(self._asset.data.root_link_pose_w.torch, self.lift.goal_pose_w)
 
     def _lift_tick_kernel(self):
         kernel = self._fixed_lift_tick_kernel
@@ -2148,20 +2183,22 @@ class KestrelTaskState(TaskStateTracker):
         running = ~(lifecycle.drop_latched | safety.severe_table_collision_latched
                     | safety.excessive_object_contact_latched)
         palm_pose = self._robot.data.body_link_pose_w.torch[:, self._grasp_palm_body_id]
+        table = self._ladder_table
+        row = (self.episode_course_level - 1).clamp(0, table.K - 1)
         self.lift.update(
             # Row 12's qualification: the grasp at the canonical final bands; the lift rows' at their airborne palm and
             # pad bands.
             final_grasp_held=self.final_grasp_now,
             window_grasp_held=self.lift_window_grasp_now,
-            window_height_band=self._ladder_table.window_height_m[(self.episode_course_level - 1).clamp(0,
-                                                                                          self.ladder.K - 1)],
+            window_goal_band=torch.stack((table.window_goal_position_m[row], table.window_goal_rotation_rad[row]), -1),
             # The qualification: the hand side (hand, arm, bracket) off the table (the safety's 5 N allowance).
             hand_off_table=~self.safety.current_table_contacting,
             # The carry: physical S2 (any fingers).
             possession=possession,
             running=running,
             base_height=self.end_effector_height_m,
-            object_height=self.lift_object_height_m,
+            goal_error=goal_errors_reference(self._asset.data.root_link_pose_w.torch, self.lift.goal_pose_w,
+                                             self.goal_errors.slot, self.goal_errors.centroid_m),
             base_quat=palm_pose[:, 3:7],
             object_table_contact=self.object_table_contacting,
             table_force_n=self.object_table_contact_force_n,

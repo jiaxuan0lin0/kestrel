@@ -19,12 +19,13 @@ objects, target grasps and digest. Not in git, and fetched by the script:
 | --- | --- |
 | Object USD files, with mass and collision pieces | Simulation |
 | Object geometry files | Reset, surface points, clearance |
-| Surface tokens and shape codes of the objects | Policy and critic input |
+| Surface points and shape codes of the objects, and the frozen shape encoder | Policy and critic input |
 | Signed distance fields of the objects | Finger progress reward |
 | Tables of the target set | Start poses, contacts, detour lengths, see below |
 | Whole-hand path field | Finger progress reward |
 
-The shape codes are computed in advance, so training needs no shape encoder.
+The shape codes are computed in advance. The encoder's local features are computed once at the start of a run, 64 MB per shape;
+after that the policy only looks them up.
 
 ## Where the files go
 
@@ -34,9 +35,11 @@ The shape codes are computed in advance, so training needs no shape encoder.
 $KESTREL_DATA/
   objects/
     usd/s<scale>/<object>.usd            simulation assets, one file per object and scale
-    point_token_table.npz                surface tokens
-    policy_shape_table.pt                shape codes
+    point_token_table.npz                surface points
     object_sdf_1p5mm.npz                 signed distance fields
+  shape/
+    shape_orientations.pt                shape codes in 1,024 frames per object
+    frozen_shape_encoder_v3.pt           the encoder that made them
   object_geometry/
     geometry/<digest>/payload.npz        object geometry
   tables/<digest>/                       tables of one target set; the first 12 digits of its digest

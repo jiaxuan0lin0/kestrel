@@ -338,15 +338,16 @@ def test_constructor_keeps_snapshots_hooks_and_rng_draw_positions(monkeypatch):
             calls.append(name)
         return operation
     for name in ('validate_action_configuration', 'apply_hand_feedforward_observation_groups',
-                 'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term',
-                 'validate_actor_distribution'):
+                 'apply_fingertip_error_group', 'validate_hand_feedforward_discard_term',
+                 'validate_hand_feedforward_fight_term', 'validate_actor_distribution'):
         monkeypatch.setattr(module, name, record(name))
     monkeypatch.setattr(reset, 'ResetScene', _Sampler)
     sampler = _Sampler(calls)
     env = SimpleNamespace(num_envs=8)
     env.unwrapped = SimpleNamespace(
         num_envs=8,
-        cfg=SimpleNamespace(actions=SimpleNamespace(task_state=object()), global_target_ids=(1,),
+        cfg=SimpleNamespace(actions=SimpleNamespace(task_state=object()), observations=object(),
+                            global_target_ids=(1,),
                             events=SimpleNamespace(reset_scene=SimpleNamespace(params={'selected_target_ids': [1]})),
                             scene=SimpleNamespace(num_envs=8)),
         event_manager=SimpleNamespace(get_term_cfg=lambda name: SimpleNamespace(func=sampler)),
@@ -387,7 +388,8 @@ def test_constructor_keeps_snapshots_hooks_and_rng_draw_positions(monkeypatch):
     runner = Recording(env, cfg)
     assert runner._loading_contract is None
     assert all(torch.equal(a, b) for a, b in zip(draws, expected))
-    assert calls == ['validate_action_configuration', 'apply_hand_feedforward_observation_groups', 'stage_validate',
+    assert calls == ['validate_action_configuration', 'apply_hand_feedforward_observation_groups',
+                     'apply_fingertip_error_group', 'stage_validate',
                      'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term',
                      'before_algorithm', 'stage_snapshot', 'algorithm', 'validate_actor_distribution',
                      'logger', 'build_stage_runtime', 'bind_bounds_loss', 'contract', 'print_lanes']

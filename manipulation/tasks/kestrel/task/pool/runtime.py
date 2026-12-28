@@ -253,7 +253,7 @@ class ContinuationPool:
         self.record_slot = torch.full((n,), rows, dtype=torch.long, device=self.device)
         self.record_slot[self.record_ids] = torch.arange(rows, device=self.device)
         ring, width = (self.endpoint_hold_steps + 1, self.state_codec.width)
-        self.ring_states = torch.zeros(ring, rows + 1, width, device=self.device)
+        self.ring_states = torch.zeros(ring, rows + 1, self.state_codec.ring_width, device=self.device)
         self.ring_errors = torch.zeros(ring, rows + 1, len(ERROR_COLUMNS), device=self.device)
         self.ring_restorable = torch.zeros(ring, rows + 1, dtype=torch.bool, device=self.device)
         # The confirmed rows h at each ring frame's capture: a fallback frame's donor_h (A15 (4), appendix R2 (3); it is
@@ -291,8 +291,10 @@ class ContinuationPool:
         self._copy_launch = KernelLaunch(COPY_BEST, self.device)
         self._window_column = -1
         windows = (torch.zeros(1, dtype=torch.long, device=self.device),) * 3
+        # Without a recurrent policy no column of a frame is a memory's.
+        self._no_memory = (self.state_codec.width, torch.zeros(1, 1, 1, device=self.device), windows[0], -1, 0, -1, 0)
         if self.burn_in is not None:
-            self._window_column = self.state_codec.columns[WINDOW_LENGTH_KEY].start
+            self._window_column = self.state_codec.ring_width - 1
             windows = (self.burn_in.episode_start, self.burn_in.best_start, self.burn_in.best_length)
         self._windows = windows
         empty = lambda *shape, dtype: torch.zeros(*shape, dtype=dtype, device=self.device)  # noqa: E731
@@ -363,10 +365,15 @@ class ContinuationPool:
         """(k,) whether these lanes' latest control boundary paid a row up to the final-hold row without a failure (the
         ladder's step fields; plan C 4.5: a row the start passes or a restore inherits is no candidate; layout T: nor a
         row passed unpaid - A0 held from the start, the anchors -, Codex round 5; the rows paid for the first time, since
-        12-07 the step payment also pays the hold steps before a confirmation)."""
+        12-07 the step payment also pays the hold steps before a confirmation): the boundary's first row was not above the
+        final-hold row (its confirmation may pass lift rows with it)."""
         ladder = self.state_codec.tracker.ladder
-        return ((ladder.step_fresh_paid[ids] > 0) & (ladder.h[ids] <= self.final_hold_row)
+        return ((ladder.step_fresh_paid[ids] > 0) & (ladder.h[ids] - ladder.step_h_delta[ids] < self.final_hold_row)
                 & ~ladder.step_failed[ids])
+
+    def _ring_memory(self):
+        """Where the copies out of the ring find the frames' start memory (PairedMemoryCodec.ring_memory)."""
+        return self._no_memory if self.burn_in is None else self.state_codec.ring_memory()
 
     def _record_frames(self, ids, slots, active, milestone):
         """One pre-step frame of the recording lanes: the ring and the best supported fallback (decided ``hold`` steps
@@ -391,8 +398,8 @@ class ContinuationPool:
             *self._windows, self.record_frame, self.record_run, self.ring_errors, self.ring_restorable, self.ring_h,
             self.ring_nonfinite, self.best_errors, self.best_score, self.best_h, self.best_milestone, *out))
         ring, past, choice, errors, paid, frame_score, frame_ok = out
-        self._copy_launch((k, self.ring_states.shape[-1]), (slots, ring, past, choice, self.ring_states,
-                                                             self.best_states))
+        self._copy_launch((k, codec.width), (slots, ring, past, choice, self.ring_states, *self._ring_memory(),
+                                             self.best_states))
         return (ring, errors, paid, frame_score, frame_ok)
 
     def record_step(self):
@@ -477,8 +484,8 @@ class ContinuationPool:
                               tracker.episode_node_rotation_tolerance_rad[ids]), -1)
         self.episode_groups.add(tracker.episode_goal_index[ids], ladder.ended_h0[ids], source,
                                 self.state_codec.errors(ids), limits, success, tracker.ended_fixed_final[ids],
-                                self.env.episode_length_buf[ids], ladder.ended_h[ids], ladder.ended_paid[ids],
-                                mask=completed)
+                                self.env.episode_length_buf[ids] + tracker.next_goals.clock_offset[ids],
+                                ladder.ended_h[ids], ladder.ended_paid[ids], mask=completed)
 
     def _finish_recordings(self, ids):
         """Stage the ending episodes' candidates (``ids`` (k,) the resetting lanes; a lane that does not record maps to
@@ -509,7 +516,8 @@ class ContinuationPool:
         self._finish_launch(k, (
             ids, slots, ring, terminal_errors, terminal_score, admissible, self.record_ready, self.record_frame,
             self.ring_restorable, self.ring_states, self.best_states, self.best_errors, self.best_score, self.best_h,
-            self.best_milestone, ladder.h, ladder.band, ladder.step_fresh_paid, ladder.step_failed, ladder.ended_target,
+            self.best_milestone, ladder.h, ladder.band, ladder.step_fresh_paid, ladder.step_h_delta, ladder.step_failed,
+            ladder.ended_target,
             ladder.ended_failed, lift.lifted_off, lift.lifted, tracker.episode_goal_index, fault_mask(self.env),
             index._sorted_labels, index._sorted_slots, self.final_hold_row, self.rows, self._yield_local.view(-1),
             self._outcome_local.view(-1), self._candidate_audit, len(SOURCES), len(self.YIELDS), len(self.OUTCOMES),
@@ -517,9 +525,9 @@ class ContinuationPool:
             self.OUTCOMES.index('faulted_candidates'), self.OUTCOMES.index('failure_candidates'),
             len(self._fingerprint_columns), self._quantum_inverse, self._splitmix, *out))
         terminal_frame, valid, errors, score, donor_h, milestone_row, failed, target, fingerprint = out
-        states = torch.empty(k, self.ring_states.shape[-1], device=self.device)    # the staged rows copy it
+        states = torch.empty(k, self.state_codec.width, device=self.device)    # the staged rows copy it
         self._finish_states_launch((k, states.shape[1]), (terminal_frame, ring, slots, self.ring_states,
-                                                          self.best_states, states))
+                                                          *self._ring_memory()[:5], self.best_states, states))
         retained = self.state_codec.stored_possession(states, target, torch.full_like(score, self.final_hold_level))
         self._unretained_launch(k, (target, failed, retained, index._sorted_labels, index._sorted_slots,
                                     self._outcome_local.view(-1), len(SOURCES), len(self.OUTCOMES),
@@ -617,7 +625,7 @@ class ContinuationPool:
             self.state_codec.restore(selected, states, self.pool.gather('window', rows), lengths)
         # The reverts' and the restores' physics records into the simulator in one pass.
         physics_draws.write(self.env, ids if reverting else selected)
-        # The restored episode keeps its own lift command H (the actor read it all along); the native start drew one.
+        # The restored episode keeps its own goal pose (the actor read it all along); the native start drew one.
         self.state_codec.restore_lift_command(selected, states)
         self.env.scene.write_data_to_sim()
         self.env.sim.forward()

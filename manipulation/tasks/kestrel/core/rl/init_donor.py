@@ -82,8 +82,11 @@ def fused_input_names(model, columns: dict[str, list[str]]) -> list[str]:
     return names
 
 
-def _weight_key(model) -> str:
+def _weight_key(model) -> str | None:
+    """The state-dict key of the matrix with one column per fused input; None: every entity token has its own map of its inputs."""
     weight = model._fused_input_weight()
+    if weight is None:
+        return None
     keys = [key for key, value in model.state_dict(keep_vars=True).items() if value is weight]
     if len(keys) != 1:
         raise RuntimeError("The fused-input weight must be exactly one state-dict entry.")
@@ -164,6 +167,8 @@ def load_init_donor(runner, path) -> dict:
         donor_state = source["state_dict"]
         if weight_key != source["weight_key"]:
             raise RuntimeError(f"The {role}'s fused-input weight is {weight_key}; the donor's {source['weight_key']}.")
+        if weight_key is None and names != donor_names:
+            raise RuntimeError(f"The {role}'s entity tokens read other inputs than the donor's.")
         kept = default_initialized_entries(model, state, donor_state)
         configured = [key for key in CONFIGURED_ENTRIES[role] if key in state]
         for key, value in state.items():

@@ -5,7 +5,9 @@
   "task_state",
   "sensors"
  ],
- "commands": [],
+ "commands": [
+  "object_goal"
+ ],
  "curriculum": [],
  "events": [
   [
@@ -105,9 +107,9 @@
    ]
   ],
   [
-   "lift_command",
+   "object_goal",
    [
-    "command"
+    "goal"
    ]
   ],
   [
@@ -170,9 +172,9 @@
    ]
   ],
   [
-   "lift_command_true",
+   "object_goal_true",
    [
-    "command"
+    "goal"
    ]
   ],
   [
@@ -226,7 +228,7 @@
   "approach_progress",
   "depth_progress",
   "contact_hold_progress",
-  "height_progress",
+  "object_goal_progress",
   "kept_progress",
   "table_region_level",
   "balanced_failure_tail",

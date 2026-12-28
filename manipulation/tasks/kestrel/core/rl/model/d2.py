@@ -41,7 +41,7 @@ from tensordict import TensorDict
 from torch import Tensor, nn
 from torch.distributions import Normal
 
-from ..sequence_storage import unpad
+from ..sequence_storage import unpad, valid_rows
 from ..split_head import HEAD_FEATURES, SplitHead, SplitHeadConfig, split_commands, split_features
 from .action_distribution import SqrtGaussianDistribution, normal_sample
 from .action_mapping import ActionLayout, _log_one_plus_squared_norm, action_layout, action_layout_of_width
@@ -212,8 +212,7 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
 
     def _head_observations(self, obs: TensorDict, masks: Tensor) -> TensorDict:
         heads = super()._head_observations(obs, masks)
-        steps = masks.T.nonzero(as_tuple=True)
-        heads[self.split_group] = unpad(obs[self.split_group], steps, len(masks))
+        heads[self.split_group] = unpad(obs[self.split_group], valid_rows(masks), len(masks))
         return heads
 
     # -- outputs -------------------------------------------------------------------------------------------------------
@@ -251,7 +250,7 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
             latent = self.get_latent(obs, masks, hidden_state)
             head_obs = self._head_observations(obs, masks)
             mean = self.mean_output(latent, head_obs)
-            self.update_cache = {"latent": latent, "head_obs": head_obs, "obs": obs, "masks": masks}
+            self.update_cache = {"latent": latent.detach(), "head_obs": head_obs, "obs": obs, "masks": masks}
             self.distribution.update(mean, conditional_log_std=self._log_std(latent, head_obs))
             return mean
         latent = self.get_latent(obs, None, hidden_state)
@@ -261,6 +260,13 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
             return torch.cat((mean, load), dim=-1)
         self.distribution.update(mean, conditional_log_std=self._log_std(latent, obs), load=load)
         return self.distribution.sample()
+
+    def join_update_caches(self, parts: list[dict], batch) -> None:
+        """The teacher's cache of a whole minibatch from the forward passes of its parts (KestrelPPO._accumulated_update)."""
+        self.update_cache = {
+            "latent": torch.cat([part["latent"] for part in parts], 1),
+            "head_obs": {self.split_group: torch.cat([part["head_obs"][self.split_group] for part in parts], 1)},
+            "obs": batch.observations, "masks": batch.masks}
 
     def env_actions(self, actions: Tensor, obs: TensorDict) -> Tensor:
         """The environment's action format of stored D2 actions: the base latents, then the split commands themselves

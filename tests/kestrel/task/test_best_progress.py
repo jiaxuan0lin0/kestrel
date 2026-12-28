@@ -6,6 +6,7 @@ layouts, the guidance window, ladder B's install at A0's confirmation, and the h
 cost. Warp's CPU device, and CUDA where present for the kernel-reference test."""
 
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -15,7 +16,8 @@ from manipulation.tasks.kestrel.task.guidance import best_progress as bp
 from manipulation.tasks.kestrel.task.safety import object_safety as osafe
 from manipulation.tasks.kestrel.task.guidance.contact_memory import BACKGROUND
 from manipulation.tasks.kestrel.task.guidance.hand_nodes import NODE_COUNT
-from manipulation.tasks.kestrel.task.course.ladder import STRICT_HEIGHT_BAND_M, ladder_layout
+from manipulation.tasks.kestrel.task.course.ladder import ladder_layout
+from manipulation.tasks.kestrel.task.course.tolerances import GOAL_FINAL_POSITION_M
 from manipulation.tasks.kestrel.task.metrics import PROGRESS_TERMS
 from manipulation.tasks.kestrel.task.guidance.reference_guidance import (DISTAL_NODE_COLUMNS,
                                                                           KernelLaunch, RECALL_LENGTH_M)
@@ -47,11 +49,11 @@ NAMES = ("install", "include", "level", "confirmed", "delta_h", "row_gates", "co
          "excessive", "failed", "valid", "palm", "rotation", "goals", "target_ids", "covered", "recall_active",
          "recall_d", "recall_dn", "row_fingers", "row_valid", "signature", "score", "score_valid", "length", "angle",
          "distal", "chain", "start", "joint_rms", "joint_max", "clearance", "on_table_limit", "approach_angle", "cone",
-         "reference_height", "height_target", "rise", "object_pose", "object_slot", "object_centroid", "origins", "table_height", "exposure_targets",
+         "reference_height", "goal_pose", "object_pose", "object_slot", "object_centroid", "origins", "table_height", "exposure_targets",
          "palm_position_ref", "palm_quaternion_ref", "exposure_palm", "palm_weights", "exposure_fingers",
          "finger_weights", "slot_grasp", "per_finger",
-         "object_distance", "lift_started", "held", "qualified", "s2_run",
-         "inverse_hold", "pad_best", "height_armed", "height_clear", "height_origin", "height_funded",
+         "object_distance", "lift_started", "goal_started", "held", "qualified", "s2_run",
+         "inverse_hold", "pad_best", "goal_armed", "clear_position", "clear_rotation", "goal_origin", "goal_funded", "goal_paid",
          "a0_run",
          "a0_row",
          "a0_hold", "inverse_a0_hold",
@@ -66,7 +68,7 @@ NAMES = ("install", "include", "level", "confirmed", "delta_h", "row_gates", "co
          "critic")
 I = {name: i for i, name in enumerate(NAMES)}
 OUTPUTS = tuple(I[name] for name in ("best", "gap", "rate", "episode", "slack", "shadow", "repaid", "critic", "start",
-                                      "pad_best", "height_armed", "height_origin", "height_funded",
+                                      "pad_best", "goal_armed", "goal_origin", "goal_funded", "goal_paid",
                                       "history", "history_count", "frontier_entered"))
 # The critic's set column of each quantity (BestProgress.set_column; -1 for a family member) and its family (-1 scalar).
 SCALARS = [q.name for q in bp.QUANTITIES if not q.family]
@@ -95,6 +97,14 @@ def _clearances(n, rng):
     """(n,) object clearances [m]: about half on the table (-1 .. 1 cm), the rest lifted (to 20 cm)."""
     return torch.where(torch.rand(n, generator=rng) < 0.5, 0.02 * torch.rand(n, generator=rng) - 0.01,
                        0.2 * torch.rand(n, generator=rng))
+
+
+def _goals(pose, rng):
+    """Goal poses up to 20 cm from the object poses ``pose`` per axis, half of them not turned."""
+    n = len(pose)
+    turned = torch.nn.functional.normalize(torch.randn(n, 4, generator=rng), dim=-1)
+    straight = torch.rand(n, 1, generator=rng) < 0.5
+    return torch.cat((pose[:, :3] + 0.4 * torch.rand(n, 3, generator=rng) - 0.2, torch.where(straight, pose[:, 3:], turned)), -1)
 
 
 def _state(n, rng, arm="T"):
@@ -139,7 +149,7 @@ def _state(n, rng, arm="T"):
         "joint_rms": torch.rand(n, generator=rng), "joint_max": torch.rand(n, generator=rng),
 
         # The clearance: about half on the table, the rest lifted.
-        "clearance": _clearances(n, rng), "height_target": 0.2 * torch.rand(n, generator=rng),
+        "clearance": _clearances(n, rng), "goal_pose": _goals(pose, rng),
         "object_pose": pose, "object_slot": (torch.arange(n) % 5).int(), "object_centroid": torch.zeros(5, 3), "origins": 0.02 * torch.randn(n, 3, generator=rng), "table_height": f32(0.01),
         "exposure_targets": torch.tensor([11, 22, 44], dtype=torch.int64),
         "palm_position_ref": 0.05 * torch.randn(3, 3, generator=rng),
@@ -150,7 +160,7 @@ def _state(n, rng, arm="T"):
         "finger_weights": torch.randint(1, 9, (5 * P,), generator=rng, dtype=torch.int32),
         "slot_grasp": torch.tensor([0, 1, 0], dtype=torch.int32), "per_finger": P,
         "object_distance": 0.3 * torch.rand(n, 5, generator=rng),
-        "lift_started": bits(0.5), "held": bits(0.8), "qualified": bits(0.5),
+        "lift_started": bits(0.5), "goal_started": torch.zeros(n, dtype=torch.bool), "held": bits(0.8), "qualified": bits(0.5),
         "s2_run": torch.randint(0, 49, (n,), generator=rng), "inverse_hold": INV_HOLD,
         "table_force": 6.0 * torch.rand(n, generator=rng), "body_mass": 0.1 + torch.rand(n, 3, generator=rng),
         "gravity": GRAVITY, "allowance": ALLOWANCE,
@@ -196,14 +206,14 @@ def _state(n, rng, arm="T"):
                   inverse_region_x=reciprocal_f32(bp.TABLE_REGION_HALF_AXES_M[0]),
                   inverse_region_y=reciprocal_f32(bp.TABLE_REGION_HALF_AXES_M[1]))
     values["object_pose"][:, :2] = 0.8 * torch.rand(n, 2, generator=rng) - 0.4
-    # The hold-break claw-back and the normalised height (drawn last): the height clear's arming, the rise dH (10 - 30
-    # cm, a few 0 or NaN).
-    rise = 0.1 + 0.2 * torch.rand(n, generator=rng)
-    rise[bits(0.05)] = 0.0
-    rise[bits(0.03)] = float("nan")
-    values.update(height_armed=bits(0.5), height_clear=f32(bp.HEIGHT_CLEAR_M), rise=rise,
-                  height_origin=torch.where(bits(0.5), torch.rand(n, generator=rng), float("nan")),
-                  height_funded=torch.rand(n, generator=rng) * 0.5)
+    # The hold-break claw-backs of the goal's two errors (drawn last): their arming, origins and funded levels; a tenth of the
+    # lanes start the goal's records now.
+    unit = torch.tensor([0.4, math.pi])
+    values.update(goal_armed=torch.rand(n, 2, generator=rng) < 0.5, clear_position=f32(bp.GOAL_CLEAR_M),
+                  clear_rotation=f32(bp.GOAL_CLEAR_RAD), goal_started=bits(0.1),
+                  goal_origin=torch.where(torch.rand(n, 2, generator=rng) < 0.5, unit * torch.rand(n, 2, generator=rng),
+                                          float("nan")),
+                  goal_funded=0.5 * unit * torch.rand(n, 2, generator=rng), goal_paid=10.0 * torch.rand(n, 2, generator=rng))
     # The approach angle theta (link8's +z from straight down; the two-way approach excess beyond the 90 deg cone, the
     # user 12-02): 0 .. 180 deg, a few at the cone exactly and non-finite (drawn last).
     approach = math.pi * torch.rand(n, generator=rng)
@@ -227,7 +237,7 @@ def _state(n, rng, arm="T"):
     # (drawn last).
     live = bp.QUANTITY_NAMES.index("live_depth")
     values["best"][:, live] = torch.where(bits(0.5), 0.05 * torch.rand(n, generator=rng), values["best"][:, live])
-    assert len(NAMES) == 115
+    assert len(NAMES) == 117
     return [values[name] for name in NAMES]
 
 
@@ -243,18 +253,18 @@ def _run(args, kernel=True, device="cpu"):
 
 
 def test_the_quantity_table_and_the_reader_terms_agree():
-    """Layout T (the user 11-30 / 12-02): 23 quantities, each with one rate per phase (ladder A: A0; ladder B after
+    """Layout T (the user 11-30 / 12-02): 25 quantities, each with one rate per phase (ladder A: A0; ladder B after
     it). Every ladder-B rate doubled 12-21 (the user, with the B rows' payments). The finger families pay only in
     ladder B - 4.8 / m per finger and 48 / m the worst record (the chains), 0.96 / rad and 4.8 / rad (the pads), higher
     better, coupled, on the finger rows -, the joints 0.2; the palm toward the reference 37.5 / m (A) and 75 / m (B) and
     its rotation 4 / 8 / rad in both ladders (the user 11-30: arm R-noobj's palm guidance,
     "A档是不带手指的好一点，别用直线"), A0's two pad-reach records 7.5 / m each (the user 11-30); A0's confirmation
-    installs exactly the ladder-B terms (rate 0 in A, positive on a ladder-B table row); no plain recall; the height
-    best-so-far on the lift rows; of the reachability guidance only the approach angle, as a two-way level beyond 90 deg
-    at 20 / rad in both ladders (the user 12-02); no lift certificate (C removed, 12-02); the critic 68 columns: the six
-    seated exposures, then the height claw-back's state."""
+    installs exactly the ladder-B terms (rate 0 in A, positive on a ladder-B table row); no plain recall; the object's
+    position and rotation errors from its goal, best-so-far on the lift rows, at ladder B's palm rates; of the reachability
+    guidance only the approach angle, as a two-way level beyond 90 deg at 20 / rad in both ladders (the user 12-02); no lift
+    certificate (C removed, 12-02); the critic 78 columns: the six seated exposures, then the two goal claw-backs' state."""
     fingers = ("thumb", "index", "middle", "ring", "pinky")
-    assert len(bp.QUANTITIES) == 24 and bp.TERMS == PROGRESS_TERMS and bp.SHAPING_ARMS == ("T",)
+    assert len(bp.QUANTITIES) == 25 and bp.TERMS == PROGRESS_TERMS and bp.SHAPING_ARMS == ("T",)
     assert bp.TERMS[-1] == bp.TABLE_REGION_TERM and "lift_certificate" not in bp.TERMS
     assert not hasattr(bp, "LIFT_CERTIFICATE_TERM") and not hasattr(bp, "LIFT_CERTIFICATE_PAYMENT")
     assert "lift_height_level" not in bp.TERMS and "lift_success_bonus" not in bp.TERMS
@@ -282,17 +292,24 @@ def test_the_quantity_table_and_the_reader_terms_agree():
     installed = [q.name for q, on in zip(bp.QUANTITIES, bp.guidance_rows(_layout("T"), "T", "cpu")["switch_q"]) if on]
     assert installed == ["reference_recall_direction",
                          *(q.name for q in bp.QUANTITIES if q.family), "joint_error_rms", "joint_error_max"]
-    assert len(bp.CRITIC_COLUMNS) == 72 and bp.CRITIC_COLUMNS[-10:-4] == tuple(
+    assert len(bp.CRITIC_COLUMNS) == 78 and bp.CRITIC_COLUMNS[-13:-7] == tuple(
         f"exposure_{name}" for name in (*fingers, "palm"))
-    assert bp.CRITIC_COLUMNS[-4:] == ("claw_origin_object_height_error", "claw_armed_object_height_error",
-                                      "claw_funded_object_height_error", "frontier_entered")
-    assert bp.CLAW_COLUMN == 68 and bp.ENTERED_COLUMN == 71
+    assert bp.CRITIC_COLUMNS[-7:] == (
+        "claw_origin_object_goal_position", "claw_armed_object_goal_position", "claw_funded_object_goal_position",
+        "claw_origin_object_goal_rotation", "claw_armed_object_goal_rotation", "claw_funded_object_goal_rotation",
+        "frontier_entered")
+    assert bp.CLAW_COLUMN == 71 and bp.ENTERED_COLUMN == 77
     assert all(q.gate in bp.GATE_RULES for q in bp.QUANTITIES)
     for name in ("seated_depth", "reach_duration", "reference_hold"):
         assert name not in bp.QUANTITY_NAMES
     assert not any(name.startswith(("seated_depth", "reach_duration", "reference_hold")) for name in bp.TERMS)
     rates = {q.name: bp.rates_of(q, "T") for q in bp.QUANTITIES}
     assert rates["contact_hold"] == (4.0, 8.0)
+    assert bp.QUANTITY_NAMES[bp.GOAL_QUANTITIES] == ("object_goal_position", "object_goal_rotation")
+    for name, rate, unit in (("object_goal_position", 75.0, "m"), ("object_goal_rotation", 8.0, "rad")):
+        q = bp.QUANTITIES[bp.QUANTITY_NAMES.index(name)]
+        assert (rates[name], q.term, q.gate, q.lower, q.resets, q.coupled, q.unit) == (
+            (0.0, rate), "object_goal_progress", "from_lift_row", True, False, False, unit)
     assert [q.name for q in bp.QUANTITIES if q.two_way] == ["contact_hold"]
     depth = bp.QUANTITIES[bp.DEPTH_QUANTITY]
     assert (depth.name, rates["live_depth"], depth.term, depth.gate, depth.lower, depth.resets, depth.coupled,
@@ -344,9 +361,9 @@ def test_the_kernel_equals_its_torch_reference_bit_for_bit(arm, install, device)
         paid = region > 0
         assert paid.any() and (~paid).any() and (region[paid].max() > 0.9 * bp.TABLE_REGION_RATE)
         assert (region[paid].min() < 0.2 * bp.TABLE_REGION_RATE) and not paid[6:9].any()
-        # The height pays somewhere and not everywhere; the approach excess and the live depth (records) pay
+        # The goal's errors pay somewhere and not everywhere; the approach excess and the live depth (records) pay
         # somewhere, the never-reset depth never charges.
-        lift = fused[I["rate"]][:, bp.TERMS.index("height_progress")].cpu()
+        lift = fused[I["rate"]][:, bp.TERMS.index("object_goal_progress")].cpu()
         assert (lift > 0).any() and (lift == 0).any()
         approach = fused[I["rate"]][:, bp.TERMS.index("approach_progress")].cpu()
         assert (approach > 0).any() and (approach == 0).any()
@@ -387,10 +404,10 @@ def _one(arm="T", row_name="A0"):
     args[I["new_high"]] = torch.zeros(1, dtype=torch.bool)
     args[I["object_distance"]] = torch.full((1, 5), float("nan"))
     args[I["pad_best"]] = torch.full((1, 2), -1.0)
-    args[I["height_armed"]] = torch.zeros(1, dtype=torch.bool)
-    args[I["height_origin"]] = torch.full((1,), float("nan"))
-    args[I["height_funded"]] = torch.zeros(1)
-    args[I["rise"]] = torch.full((1,), 0.2)
+    args[I["goal_started"]] = torch.zeros(1, dtype=torch.bool)
+    args[I["goal_armed"]] = torch.zeros(1, 2, dtype=torch.bool)
+    args[I["goal_origin"]] = torch.full((1, 2), float("nan"))
+    args[I["goal_funded"]], args[I["goal_paid"]] = torch.zeros(1, 2), torch.zeros(1, 2)
     args[I["a0_run"]] = torch.zeros(1, dtype=torch.long)
     # Outside the final tolerance, the frontier not entered (the first-entry tests set them).
     args[I["interval_max"]] = OUTSIDE.clone()
@@ -716,7 +733,8 @@ def test_the_arms_gates_on_layout_t():
     finger = named["chain_progress_thumb"]
     assert finger == labels[b0:] and all(named[q.name] == finger for q in bp.QUANTITIES if q.family)
     assert named["reference_recall_direction"] == labels[b0:final + 1]
-    assert named["reference_kept"] == ["11", "11.2", "11.4", "11.6", "11.8", "12"]
+    assert named["reference_kept"] == labels[final + 1:] == ["11", *(f"11.{k}" for k in range(1, 9)), "12"]
+    assert named["object_goal_position"] == named["object_goal_rotation"] == labels[final + 1:]
     # The recall rows are evaluated up to the direction quantity's last opening (its closed-gate tracking).
     evaluated = bp.guidance_rows(layout, "T", "cpu")["recall_rows"].tolist()
     assert evaluated == [k <= final for k in range(len(labels))]
@@ -761,7 +779,8 @@ def test_reference_kept_pays_through_a_support_loss_on_the_lift_rows():
         assert kept(0.5, supported=False) == 0.0 and math.isnan(float(args[I["best"]][0, K]))   # still inactive
 
 
-KEEPS = ("thumb_pad_object_distance", "other_pad_object_distance", "live_depth", "contact_hold", "object_height_error")
+KEEPS = ("thumb_pad_object_distance", "other_pad_object_distance", "live_depth", "contact_hold", "object_goal_position",
+         "object_goal_rotation")
 
 
 def _reset_step(args, kernel, k, palm):
@@ -812,8 +831,6 @@ def test_the_reset_slack_sums_over_the_episodes_resets_and_logs_per_ended_traini
     palm's 5 -> 9 cm here: 2 x 1.5); ResetSlackLog sums the ended episodes' (every lane a training lane) per term
     with a resetting quantity - not the contact hold's, the object reach's or the lift level's - as
     [sum, count] pairs and clears on drain."""
-    from types import SimpleNamespace
-
     names = [row.name for row in _layout("T").rows]
     k = names.index("B5") + 1
     palm = bp.QUANTITY_NAMES.index("palm_position_error")
@@ -836,7 +853,7 @@ def test_the_reset_slack_sums_over_the_episodes_resets_and_logs_per_ended_traini
     assert {"LadderReset/palm_progress/slack_per_episode", "LadderReset/palm_progress/repaid_per_episode"} <= set(
         log.tags)
     assert "LadderReset/approach_progress/slack_per_episode" in log.tags                  # T5's rebased approach
-    for term in ("contact_hold_progress", "depth_progress", "object_reach_progress", "height_progress"):
+    for term in ("contact_hold_progress", "depth_progress", "object_reach_progress", "object_goal_progress"):
         assert f"LadderReset/{term}/slack_per_episode" not in log.tags
         assert f"LadderReset/{term}/repaid_per_episode" not in log.tags
     log.add(torch.tensor([0, 2]))
@@ -1333,29 +1350,29 @@ def test_a_new_episode_high_resets_every_record_to_its_hold_window_best_unpaid()
     assert torch.equal(reset[I["rate"]][:, term], ordinary[I["rate"]][:, term])
 
 
-HEIGHT_TERM = bp.TERMS.index("height_progress")
-DH = 0.20                                                  # the lanes' rise: 15 / 0.2 = 75 per m
-K_H = bp.HEIGHT_PROGRESS_TOTAL / DH
+GOAL_TERM = bp.TERMS.index("object_goal_progress")
+P_RATE, R_RATE = (bp.rates_of(q, "T")[1] for q in bp.QUANTITIES[bp.GOAL_QUANTITIES])          # 75 per m, 8 per rad
 
 
 def _lift_one(row="11", started=True):
-    """One environment at the named row, held, supported, nothing failed or halted, T = 0.40 m, the lift started
-    (B10 confirmed) where ``started``, the rise 0.20 m (the height at B10's confirmation 0.20 m), the height pending
-    and unarmed."""
+    """One environment at the named row, held, supported, nothing failed or halted, the goal at 0.40 m straight above the
+    object and not turned, the lift started (B10 confirmed) where ``started``, the goal's records pending and unarmed."""
     args = _one("T", row)
     for name in ("failed", "drop", "severe", "excessive"):
         args[I[name]] = torch.zeros(1, dtype=torch.bool)
     args[I["lift_started"]] = torch.tensor([started])
-    args[I["height_target"]] = torch.tensor([0.4])
-    args[I["rise"]] = torch.tensor([DH])
+    args[I["object_pose"]][0, 3:] = torch.tensor([0.0, 0.0, 0.0, 1.0])
+    args[I["goal_pose"]] = args[I["object_pose"]].clone()
+    args[I["goal_pose"]][0, 2] = 0.4
     args[I["history"]] = torch.full_like(args[I["history"]], float("nan"))
     args[I["history_count"]] = torch.tensor([100])
     return args
 
 
-def _lift_step(args, z, kernel, **values):
-    """One step with the object centre at ``z`` [m]; returns the height term's payment."""
-    args[I["object_pose"]][0, 2] = z
+def _lift_step(args, z, kernel, turn=0.0, **values):
+    """One step with the object at the height ``z`` [m], turned by ``turn`` [rad] from its goal; returns the goal term's
+    payment."""
+    args[I["object_pose"]][0, 2:] = torch.tensor([z, math.sin(0.5 * turn), 0.0, 0.0, math.cos(0.5 * turn)])
     for name, value in values.items():
         old = args[I[name]]
         args[I[name]] = torch.as_tensor([value], dtype=old.dtype) if isinstance(old, torch.Tensor) else value
@@ -1363,57 +1380,65 @@ def _lift_step(args, z, kernel, **values):
         KernelLaunch(bp._best_progress_step, "cpu")(1, args)
     else:
         bp.best_progress_reference(*args)
-    return float(args[I["rate"]][0, HEIGHT_TERM]) * DT
+    return float(args[I["rate"]][0, GOAL_TERM]) * DT
+
+
+def _goal_state(args):
+    """Of the position's and the rotation's record: B, the armed bit, the origin and the funded level, as lists of two."""
+    return SimpleNamespace(best=args[I["best"]][0, bp.GOAL_QUANTITIES].tolist(), armed=args[I["goal_armed"]][0].tolist(),
+                           origin=args[I["goal_origin"]][0].tolist(), funded=args[I["goal_funded"]][0].tolist(),
+                           paid=args[I["goal_paid"]][0].tolist())
 
 
 @pytest.mark.parametrize("kernel", [False, True])
-def test_a_clear_returns_only_the_funded_part_of_the_height(kernel):
-    """Codex round 2 on f1b9b3e87 (T 0.40 m, dH 0.20 m): 0.20 (B10's confirmation, registered) -> 0.24 (+3) -> 0.30 held, unsupported
+def test_a_clear_returns_only_the_funded_part_of_the_way(kernel):
+    """Codex round 2 on f1b9b3e87 (the goal at 0.40 m): 0.20 (B10's confirmation, registered) -> 0.24 (+3) -> 0.30 held, unsupported
     (+4.5: no support rule in the lift phase, the user 11-30) -> 0.20: the clear returns the funded 7.5 - the cycle
     nets 0; F = 0 after it. The funded level stays the safeguard: a failure step's advance of B is unpaid and unfunded,
     and the next clear returns the paid 3 alone (not 7.5)."""
     args = _lift_one()
     assert _lift_step(args, 0.20, kernel) == 0.0
     assert _lift_step(args, 0.24, kernel) == pytest.approx(3.0, abs=1e-4)
-    assert float(args[I["height_funded"]][0]) == pytest.approx(0.2, abs=1e-6)
-    assert args[I["critic"]][0, bp.CLAW_COLUMN + 2].item() == pytest.approx(0.2, abs=1e-6)
+    assert _goal_state(args).funded == pytest.approx([0.04, 0.0], abs=1e-6)
+    assert args[I["critic"]][0, bp.CLAW_COLUMN + 2].item() == pytest.approx(0.04, abs=1e-6)
     assert _lift_step(args, 0.30, kernel, supported=False) == pytest.approx(4.5, abs=1e-4)
-    assert float(args[I["best"]][0, bp.HEIGHT_QUANTITY]) == pytest.approx(0.5, abs=1e-6)
-    assert float(args[I["height_funded"]][0]) == pytest.approx(0.5, abs=1e-6)
+    assert _goal_state(args).best[0] == pytest.approx(0.10, abs=1e-6)
+    assert _goal_state(args).funded[0] == pytest.approx(0.10, abs=1e-6)
     assert _lift_step(args, 0.20, kernel, supported=True) == pytest.approx(-7.5, abs=1e-4)
-    assert float(args[I["height_funded"]][0]) == 0.0 and not bool(args[I["height_armed"]][0])
-    assert float(args[I["episode"]][0, HEIGHT_TERM]) == pytest.approx(0.0, abs=1e-4)
+    assert _goal_state(args).funded == pytest.approx([0.0, 0.0], abs=1e-6) and _goal_state(args).armed == [False, False]
+    assert float(args[I["episode"]][0, GOAL_TERM]) == pytest.approx(0.0, abs=1e-4)
     # A failure step's progress is unpaid and unfunded: the next clear returns the paid part only.
     args = _lift_one()
     _lift_step(args, 0.20, kernel)
     assert _lift_step(args, 0.24, kernel) == pytest.approx(3.0, abs=1e-4)
     assert _lift_step(args, 0.30, kernel, failed=True) == 0.0
-    assert float(args[I["height_funded"]][0]) == pytest.approx(0.2, abs=1e-6)
+    assert _goal_state(args).funded[0] == pytest.approx(0.04, abs=1e-6)
     assert _lift_step(args, 0.20, kernel, failed=False) == pytest.approx(-3.0, abs=1e-4)
 
 
 @pytest.mark.parametrize("kernel", [False, True])
-def test_a_non_finite_height_pays_nothing_and_an_install_registers_uncapped(kernel):
+def test_a_non_finite_error_pays_nothing_and_an_install_registers_uncapped(kernel):
     """Codex round 7, #4: after 12 of funded progress a z of +inf is no value (no clear, no payment, B kept) - never
     capped into a finite one; an install registers the raw value, not one capped at the lane's previous origin."""
     args = _lift_one()
     _lift_step(args, 0.20, kernel)
     assert _lift_step(args, 0.36, kernel) == pytest.approx(12.0, abs=1e-4)
     assert _lift_step(args, float("inf"), kernel) == 0.0
-    assert float(args[I["best"]][0, bp.HEIGHT_QUANTITY]) == pytest.approx(0.2, abs=1e-6)
-    assert bool(args[I["height_armed"]][0]) and float(args[I["height_funded"]][0]) == pytest.approx(0.8, abs=1e-6)
+    state = _goal_state(args)
+    assert state.best[0] == pytest.approx(0.04, abs=1e-6)
+    assert state.armed[0] and state.funded[0] == pytest.approx(0.16, abs=1e-6)
     args = _lift_one()
-    args[I["height_origin"]] = torch.tensor([0.25])
+    args[I["goal_origin"]] = torch.tensor([[0.05, 0.1]])
     args[I["install"]], args[I["include"]] = 1, torch.ones(1, dtype=torch.bool)
-    _lift_step(args, 0.25, kernel)                                    # |0.40 - 0.25| / 0.20 = 0.75
-    assert float(args[I["best"]][0, bp.HEIGHT_QUANTITY]) == pytest.approx(0.75, abs=1e-6)
-    assert float(args[I["height_origin"]][0]) == pytest.approx(0.75, abs=1e-6)
+    _lift_step(args, 0.25, kernel, turn=0.5)
+    state = _goal_state(args)
+    assert state.best == pytest.approx([0.15, 0.5], abs=1e-6) and state.origin == pytest.approx([0.15, 0.5], abs=1e-6)
 
 
 @pytest.mark.parametrize("kernel", [False, True])
 def test_the_lift_row_guidance_pays_only_while_held(kernel):
     """The user 11-30 ("可以"), as bb91ec194 of the sibling line: on the lift rows the palm (and every guidance quantity
-    but the height) pays only while the object is held - unheld, its gate is closed and B follows unpaid; the table
+    but the goal's errors) pays only while the object is held - unheld, its gate is closed and B follows unpaid; the table
     phase is not affected."""
     palm, palm_term = bp.QUANTITY_NAMES.index("palm_position_error"), bp.TERMS.index("palm_progress")
     for row, paid in (("11", False), ("B3", True)):
@@ -1426,109 +1451,162 @@ def test_the_lift_row_guidance_pays_only_while_held(kernel):
         assert float(lane[I["best"]][0, palm]) == pytest.approx(0.03)
 
 
-def test_the_height_pays_15_per_full_rise_of_new_bests_from_b10s_confirmation_only():
-    """The user 11-30 (experiment 2's height guidance, normalised by dH: "这里应该高度归一化", 15 per full lift; d4a30f14e)
-    with the 12-02 start (part 3, no C): |z_obj - T| / dH best-so-far at 15 per unit, capped at 1 (the height at B10's
-    confirmation), of a NEW best only, on the lift rows once the lift started - pending before B10's confirmation, the
-    first value at the confirming boundary (the step binding row 11) unpaid, a rise right after paid, a regress short of
-    the clear or a return nothing; nothing below the starting height, nothing on a table row, nothing for dH <= 0 or
-    non-finite. Kernel and torch reference alike."""
-    height = bp.QUANTITY_NAMES.index("object_height_error")
-    q = bp.QUANTITIES[height]
-    assert (bp.rates_of(q, "T"), q.lower, q.gate, q.resets, q.term, q.unit) == (
-        (0.0, 15.0), True, "from_lift_row", False, "height_progress", "1")
+@pytest.mark.parametrize("kernel", [False, True])
+def test_new_best_errors_pay_75_per_m_and_8_per_rad_from_b10s_confirmation_only(kernel):
+    """The user 11-30 (the lift's best-so-far shaping) and 12-27 (the goal pose, one ruler for every goal): the position error
+    pays 75 per m and the rotation error 8 per rad of a NEW best only, whatever they were at the start, on the lift rows once
+    the lift started - pending before B10's confirmation, the first values at the confirming boundary unpaid, a way right
+    after paid, a regress short of the clear or a return nothing; nothing farther off than the start, nothing on a table row,
+    nothing for a pose that is no number."""
     layout, _ = _tables("T")
-    for kernel in (True, False):
-        # At B10, counting its hold (the lift not started): pending at every height.
-        args = _lift_one("B10", started=False)
-        assert _lift_step(args, 0.30, kernel) == 0.0 and math.isnan(float(args[I["best"]][0, height]))
-        assert _lift_step(args, 0.35, kernel) == 0.0 and math.isnan(float(args[I["best"]][0, height]))
-        # The boundary that confirms B10 (row 11 bound, the lift started, the rise from here 0.20 m): unpaid first value.
-        assert _lift_step(args, 0.20, kernel, level=layout.lift_row, confirmed=layout.final_hold_row, delta_h=1,
-                          lift_started=True) == 0.0
-        assert float(args[I["best"]][0, height]) == pytest.approx(1.0)
-        # A rise right after pays; a regress and a return nothing; a new best again.
-        paid = [_lift_step(args, z, kernel, delta_h=0) for z in (0.30, 0.29, 0.30, 0.32)]
-        assert paid == pytest.approx([K_H * 0.10, 0.0, 0.0, K_H * 0.02], abs=1e-4)
-        assert float(args[I["best"]][0, height]) == pytest.approx(0.4)          # 8 cm of the 20 cm rise left
-        table = _lift_one("B10")
-        assert _lift_step(table, 0.30, kernel) == 0.0 and _lift_step(table, 0.40, kernel) == 0.0
-        for bad in (0.0, float("nan")):
-            lane = _lift_one()
-            lane[I["rise"]] = torch.tensor([bad])
-            _lift_step(lane, 0.20, kernel)
-            assert _lift_step(lane, 0.40, kernel) == 0.0 and math.isnan(float(lane[I["best"]][0, height]))
+    start = 1.0
+    # At B10, counting its hold (the lift not started): pending at every pose.
+    args = _lift_one("B10", started=False)
+    for z in (0.30, 0.35):
+        assert _lift_step(args, z, kernel, turn=0.5) == 0.0 and all(map(math.isnan, _goal_state(args).best))
+    # The boundary that confirms B10 (row 11 bound, the lift started): unpaid first values.
+    assert _lift_step(args, 0.20, kernel, turn=start, level=layout.lift_row, confirmed=layout.final_hold_row, delta_h=1,
+                      lift_started=True, goal_started=True) == 0.0
+    assert _goal_state(args).best == pytest.approx([0.20, start]) == _goal_state(args).origin
+    # A way or a turn right after pays; a regress and a return nothing; a new best again.
+    paid = [_lift_step(args, z, kernel, turn=turn, delta_h=0, goal_started=False)
+            for z, turn in ((0.30, 1.0), (0.30, 0.9), (0.29, 1.0), (0.30, 0.9), (0.32, 0.6))]
+    assert paid == pytest.approx([P_RATE * 0.10, R_RATE * 0.1, 0.0, 0.0, P_RATE * 0.02 + R_RATE * 0.3], abs=1e-4)
+    assert _goal_state(args).best == pytest.approx([0.08, 0.6])
+    assert _goal_state(args).paid == pytest.approx([P_RATE * 0.12, R_RATE * 0.4], abs=1e-3)
+    # The same way pays the same from a start farther off.
+    far = _lift_one()
+    assert [_lift_step(far, z, kernel, turn=turn) for z, turn in ((-0.20, 2.5), (-0.10, 2.4))] == pytest.approx(
+        [0.0, P_RATE * 0.10 + R_RATE * 0.1], abs=1e-4)
+    table = _lift_one("B10")
+    assert _lift_step(table, 0.30, kernel, turn=0.5) == 0.0 and _lift_step(table, 0.40, kernel) == 0.0
+    lane = _lift_one()
+    lane[I["goal_pose"]][0, 0] = math.nan
+    assert _lift_step(lane, 0.20, kernel) == 0.0 and _lift_step(lane, 0.40, kernel) == 0.0
+    assert math.isnan(_goal_state(lane).best[0])
 
 
-def test_the_height_clear_returns_the_regress_once_and_the_re_lift_pays_again():
+def test_the_goal_clear_returns_the_regress_once_and_the_re_lift_pays_again():
     """The hold-break claw-back (the user 11-30, "你举高之后突然退步也只在那一步扣分回来"): armed by a paid new best, the first
-    regress of 2.5 cm from the record returns in one lump the record's payment above the value (15 x (v - B), v not
+    regress of 2.5 cm from the record returns in one lump the record's payment above the value (75 x (v - B), v not
     above the record's origin - its value at B10's confirmation (C's until 12-02), 36d195caf: never more than the
     record paid since) and resets B to the
     value; disarmed, a further regress is free; a re-lift pays again from there and re-arms (a break / re-lift cycle
     nets 0); a set-down's small regress clears nothing (the put-back's "any regress" trigger removed 12-11), only
     2.5 cm do; an unheld drop clears (settled before the freeze); a failure step
     clears nothing (Codex round 3 on d070e7bcd, #2: B, F and the armed bit stay together); the switch installs no
-    height. Kernel and torch reference alike."""
-    height = bp.QUANTITY_NAMES.index("object_height_error")
+    goal error. Kernel and torch reference alike."""
     layout, rows = _tables("T")
-    assert not bool(rows["switch_q"][height])
+    assert not rows["switch_q"][bp.GOAL_QUANTITIES].any()
     for kernel in (True, False):
         args = _lift_one()
-        assert [_lift_step(args, z, kernel) for z in (0.20, 0.35)] == pytest.approx([0.0, K_H * 0.15], abs=1e-4)
-        assert bool(args[I["height_armed"]][0])
+        assert [_lift_step(args, z, kernel) for z in (0.20, 0.35)] == pytest.approx([0.0, P_RATE * 0.15], abs=1e-4)
+        assert _goal_state(args).armed == [True, False]
         assert _lift_step(args, 0.33, kernel) == 0.0                              # 2 cm: no clear
-        assert _lift_step(args, 0.32, kernel) == pytest.approx(-K_H * 0.03, abs=1e-4)   # 3 cm: one lump
-        assert float(args[I["best"]][0, height]) == pytest.approx(0.4) and not bool(args[I["height_armed"]][0])
+        assert _lift_step(args, 0.32, kernel) == pytest.approx(-P_RATE * 0.03, abs=1e-4)   # 3 cm: one lump
+        assert _goal_state(args).best[0] == pytest.approx(0.08) and not _goal_state(args).armed[0]
         assert _lift_step(args, 0.25, kernel) == 0.0                              # disarmed: free
-        assert _lift_step(args, 0.36, kernel) == pytest.approx(K_H * 0.04, abs=1e-4)    # re-lifted: paid again
-        assert bool(args[I["height_armed"]][0])
-        # The episode's net: 15 x (1 - 0.2) - the best reached, no centimetre twice.
-        assert float(args[I["episode"]][0, HEIGHT_TERM]) == pytest.approx(15.0 * 0.8, rel=1e-4)
+        assert _lift_step(args, 0.36, kernel) == pytest.approx(P_RATE * 0.04, abs=1e-4)    # re-lifted: paid again
+        assert _goal_state(args).armed[0]
+        # The episode's net: 75 x 16 cm - the best reached, no centimetre twice.
+        assert float(args[I["episode"]][0, GOAL_TERM]) == pytest.approx(P_RATE * 0.16, rel=1e-4)
+        assert _goal_state(args).paid == pytest.approx([P_RATE * 0.16, 0.0], rel=1e-4)
         # A set-down (the hand off the object: unheld) 1 cm below the record clears nothing: armed, B kept.
-        assert _lift_step(args, 0.35, kernel, held=False) == 0.0 and bool(args[I["height_armed"]][0])
-        assert float(args[I["best"]][0, height]) == pytest.approx(0.2)
+        assert _lift_step(args, 0.35, kernel, held=False) == 0.0 and _goal_state(args).armed[0]
+        assert _goal_state(args).best[0] == pytest.approx(0.04)
         # Held again: 2.4 cm below the record nothing, 2.6 cm the 2.5 cm trigger's one lump.
-        assert _lift_step(args, 0.336, kernel, held=True) == 0.0 and bool(args[I["height_armed"]][0])
-        assert _lift_step(args, 0.334, kernel) == pytest.approx(-K_H * 0.026, abs=1e-4)
-        assert not bool(args[I["height_armed"]][0])
+        assert _lift_step(args, 0.336, kernel, held=True) == 0.0 and _goal_state(args).armed[0]
+        assert _lift_step(args, 0.334, kernel) == pytest.approx(-P_RATE * 0.026, abs=1e-4)
+        assert not _goal_state(args).armed[0]
         # An unheld drop below the starting height after a re-lift: back to the starting height only (the cap).
-        assert _lift_step(args, 0.38, kernel) == pytest.approx(K_H * 0.046, abs=1e-4)
-        assert _lift_step(args, 0.05, kernel, held=False) == pytest.approx(-15.0 * (1.0 - 0.1), abs=1e-4)
-        assert float(args[I["best"]][0, height]) == pytest.approx(1.0)
-        assert float(args[I["episode"]][0, HEIGHT_TERM]) == pytest.approx(0.0, abs=1e-4)
-        assert float(args[I["height_origin"]][0]) == pytest.approx(1.0)               # the value at B10
-        assert args[I["critic"]][0, bp.CLAW_COLUMN].item() == pytest.approx(1.0)
+        assert _lift_step(args, 0.38, kernel) == pytest.approx(P_RATE * 0.046, abs=1e-4)
+        assert _lift_step(args, 0.05, kernel, held=False) == pytest.approx(-P_RATE * 0.18, abs=1e-4)
+        assert _goal_state(args).best[0] == pytest.approx(0.20)
+        assert float(args[I["episode"]][0, GOAL_TERM]) == pytest.approx(0.0, abs=1e-4)
+        assert _goal_state(args).origin[0] == pytest.approx(0.20)                   # the value at B10
+        assert args[I["critic"]][0, bp.CLAW_COLUMN].item() == pytest.approx(0.20)
         # A failure step clears nothing: B, F and the armed bit stay together.
         lane = _lift_one()
         _lift_step(lane, 0.20, kernel)
         _lift_step(lane, 0.36, kernel)
-        assert _lift_step(lane, 0.30, kernel, failed=True) == 0.0 and bool(lane[I["height_armed"]][0])
-        assert float(lane[I["best"]][0, height]) == pytest.approx(0.2)
-        assert float(lane[I["height_funded"]][0]) == pytest.approx(0.8)
+        assert _lift_step(lane, 0.30, kernel, failed=True) == 0.0 and _goal_state(lane).armed[0]
+        assert _goal_state(lane).best[0] == pytest.approx(0.04) and _goal_state(lane).funded[0] == pytest.approx(0.16)
 
 
-def test_a_restore_installs_the_height_unarmed_and_pending_before_b10():
-    """A continuation-pool install takes the height's B at the restored state's value, its clear unarmed - nothing for
-    height the episode did not gain; a restore before B10's confirmation (the pool's only donors since 12-02) leaves it
-    pending, the first value after the confirmation unpaid; later new bests pay from there. Kernel and torch reference
+@pytest.mark.parametrize("kernel", [False, True])
+def test_the_position_and_the_rotation_have_their_own_cap_freeze_and_clear(kernel):
+    """The spec 12-27: the two errors are two records. Each is capped at its own start - turned beyond the start while coming
+    closer, the way pays and the turn back up to the start does not -; each has its own clear, 2.5 cm and 12.5 deg, which
+    returns its own payment alone and leaves the other's record, arming and funding; while the object is not held neither
+    pays, and both keep their records."""
+    args, clear = _lift_one(), math.radians(12.5)
+    assert _lift_step(args, 0.20, kernel, turn=1.0) == 0.0
+    assert _lift_step(args, 0.25, kernel, turn=1.5) == pytest.approx(P_RATE * 0.05, abs=1e-4)
+    assert _goal_state(args).best == pytest.approx([0.15, 1.0]) and _goal_state(args).armed == [True, False]
+    assert _lift_step(args, 0.25, kernel, turn=1.0) == 0.0
+    assert _lift_step(args, 0.25, kernel, turn=0.5) == pytest.approx(R_RATE * 0.5, abs=1e-4)
+    before = _goal_state(args)
+    assert before.armed == [True, True] and before.funded == pytest.approx([0.05, 0.5], abs=1e-6)
+    # The turn's clear alone, just beyond 12.5 deg.
+    assert _lift_step(args, 0.25, kernel, turn=0.5 + clear - 0.01) == 0.0
+    assert _lift_step(args, 0.25, kernel, turn=0.5 + clear + 0.01) == pytest.approx(-R_RATE * (clear + 0.01), abs=1e-4)
+    state = _goal_state(args)
+    assert state.armed == [True, False] and state.best == pytest.approx([0.15, 0.5 + clear + 0.01], abs=1e-6)
+    assert state.funded == pytest.approx([0.05, 0.5 - clear - 0.01], abs=1e-6)
+    # The way's clear alone, with the turn at a new best.
+    assert _lift_step(args, 0.22, kernel, turn=0.6) == pytest.approx(
+        -P_RATE * 0.03 + R_RATE * (clear + 0.01 - 0.1), abs=1e-4)
+    state = _goal_state(args)
+    assert state.armed == [False, True] and state.best == pytest.approx([0.18, 0.6], abs=1e-6)
+    # Not held: nothing for either, both records kept; held again only what is beyond them.
+    assert _lift_step(args, 0.30, kernel, turn=0.3, held=False) == 0.0
+    assert _goal_state(args).best == pytest.approx([0.18, 0.6], abs=1e-6)
+    assert _lift_step(args, 0.23, kernel, turn=0.55, held=True) == pytest.approx(P_RATE * 0.01 + R_RATE * 0.05, abs=1e-4)
+    assert _goal_state(args).paid == pytest.approx([P_RATE * 0.03, R_RATE * 0.45], abs=1e-3)
+    claw = args[I["critic"]][0, bp.CLAW_COLUMNS].tolist()
+    state = _goal_state(args)
+    assert claw == pytest.approx([state.origin[0], 1.0, state.funded[0], state.origin[1], 1.0, state.funded[1]], abs=1e-6)
+
+
+@pytest.mark.parametrize("kernel", [False, True])
+def test_the_goals_records_start_again_within_an_episode(kernel):
+    """goal_started in the middle of a lift: the step's errors become the records unpaid - also where they are far better or
+    worse than the records before, no clear of the way lost -, the new caps, unarmed and unfunded; the next progress pays from
+    there; what was paid before stays paid."""
+    for z, turn in ((0.38, 0.1), (0.10, 2.0)):
+        args = _lift_one()
+        _lift_step(args, 0.20, kernel, turn=1.0)
+        first = _lift_step(args, 0.30, kernel, turn=0.5)
+        assert first == pytest.approx(P_RATE * 0.10 + R_RATE * 0.5, abs=1e-4)
+        assert _lift_step(args, z, kernel, turn=turn, goal_started=True) == 0.0
+        state = _goal_state(args)
+        assert state.best == pytest.approx([0.40 - z, turn], abs=1e-6) and state.origin == pytest.approx(state.best, abs=1e-6)
+        assert state.armed == [False, False] and state.funded == [0.0, 0.0]
+        assert state.paid == pytest.approx([P_RATE * 0.10, R_RATE * 0.5], abs=1e-3)
+        assert _lift_step(args, z - 0.10, kernel, turn=turn + 0.5, goal_started=False) == 0.0       # beyond the new caps
+        assert _lift_step(args, z + 0.01, kernel, turn=turn - 0.05) == pytest.approx(P_RATE * 0.01 + R_RATE * 0.05, abs=1e-4)
+
+
+def test_a_restore_installs_the_goals_errors_unarmed_and_pending_before_b10():
+    """A continuation-pool install takes the two records at the restored state's values, their clears unarmed - nothing
+    for a way the episode did not make; a restore before B10's confirmation (the pool's only donors since 12-02) leaves them
+    pending, the first values after the confirmation unpaid; later new bests pay from there. Kernel and torch reference
     alike."""
-    height = bp.QUANTITY_NAMES.index("object_height_error")
     for kernel in (True, False):
         args = _lift_one(started=True)
-        args[I["height_armed"]] = torch.tensor([True])
-        assert _lift_step(args, 0.35, kernel, install=1, include=True) == 0.0
-        assert float(args[I["best"]][0, height]) == pytest.approx(0.25) and not bool(args[I["height_armed"]][0])
+        args[I["goal_armed"]] = torch.tensor([[True, True]])
+        assert _lift_step(args, 0.35, kernel, turn=0.4, install=1, include=True) == 0.0
+        assert _goal_state(args).best == pytest.approx([0.05, 0.4]) and _goal_state(args).armed == [False, False]
         args[I["install"]] = 0
-        assert _lift_step(args, 0.36, kernel) == pytest.approx(K_H * 0.01, abs=1e-4)
+        assert _lift_step(args, 0.36, kernel, turn=0.4) == pytest.approx(P_RATE * 0.01, abs=1e-4)
         fresh = _lift_one(started=False)
         assert _lift_step(fresh, 0.35, kernel, install=1, include=True) == 0.0
-        assert math.isnan(float(fresh[I["best"]][0, height]))
+        assert all(map(math.isnan, _goal_state(fresh).best))
         fresh[I["install"]] = 0
         assert _lift_step(fresh, 0.35, kernel) == 0.0                           # before B10's confirmation: pending
         fresh[I["lift_started"]] = torch.tensor([True])
-        assert _lift_step(fresh, 0.36, kernel) == 0.0                           # at the confirmation: unpaid
-        assert _lift_step(fresh, 0.37, kernel) == pytest.approx(K_H * 0.01, abs=1e-4)
+        assert _lift_step(fresh, 0.36, kernel, goal_started=True) == 0.0        # at the confirmation: unpaid
+        assert _lift_step(fresh, 0.37, kernel, goal_started=False) == pytest.approx(P_RATE * 0.01, abs=1e-4)
 
 
 def test_the_table_region_level():
@@ -1677,24 +1755,24 @@ def test_the_frontier_is_a_record_until_the_first_entry_then_two_way_and_a_cycle
 
 
 @pytest.mark.parametrize("kernel", [False, True])
-def test_the_height_pays_inside_its_band_and_a_b10_at_t_registers_its_origin(kernel):
-    """The user 12-07 (T 0.40 m, dH 0.20 m): within STRICT_HEIGHT_BAND_M (1.5 cm) of T the height pays its new bests
-    as anywhere (no freeze); its 2.5 cm clear is unchanged. B10 confirmed in the air at T (dH 0.1 mm, the outlier of
-    aot_fr3_nextrun_20261207 under the freeze, which left the record pending into an uncapped origin): its boundary
-    registers 1, every later value is capped there and the episode's height money stays within 15."""
-    assert STRICT_HEIGHT_BAND_M == 0.015
+def test_the_errors_pay_inside_row_12s_band_and_a_b10_at_the_goal_registers_its_origin(kernel):
+    """The user 12-07 (the goal at 0.40 m): within row 12's 2 cm of the goal the way pays its new bests as anywhere (no
+    freeze); its 2.5 cm clear is unchanged. B10 confirmed in the air at the goal (0.1 mm from it, the outlier of
+    aot_fr3_nextrun_20261207 under the freeze, which left the record pending into an uncapped origin): its boundary registers
+    0.1 mm, every later value is capped there and the episode's payment stays within it."""
+    assert GOAL_FINAL_POSITION_M == 0.02
     args = _lift_one()
-    assert _lift_step(args, 0.20, kernel) == 0.0                   # B10's height registers
+    assert _lift_step(args, 0.20, kernel) == 0.0                   # B10's value registers
     assert _lift_step(args, 0.30, kernel) == pytest.approx(7.5, abs=1e-4)
-    assert _lift_step(args, 0.39, kernel) == pytest.approx(15.0 * 0.45, abs=1e-3)   # 1 cm from T: paid
-    assert _lift_step(args, 0.40, kernel) == pytest.approx(15.0 * 0.05, abs=1e-3)
+    assert _lift_step(args, 0.39, kernel) == pytest.approx(P_RATE * 0.09, abs=1e-3)   # 1 cm from the goal: paid
+    assert _lift_step(args, 0.40, kernel) == pytest.approx(P_RATE * 0.01, abs=1e-3)
     assert _lift_step(args, 0.41, kernel) == 0.0                   # a regress short of the clear
-    assert float(args[I["episode"]][0, HEIGHT_TERM]) == pytest.approx(15.0, abs=1e-3)
-    assert _lift_step(args, 0.37, kernel) == pytest.approx(-15.0 * 0.15, abs=1e-3)   # the 2.5 cm clear
+    assert float(args[I["episode"]][0, GOAL_TERM]) == pytest.approx(P_RATE * 0.20, abs=1e-3)
+    assert _lift_step(args, 0.37, kernel) == pytest.approx(-P_RATE * 0.03, abs=1e-3)   # the 2.5 cm clear
     args = _lift_one()
-    args[I["rise"]] = args[I["height_target"]] - torch.tensor([0.3999])
     assert _lift_step(args, 0.3999, kernel) == 0.0
-    assert float(args[I["best"]][0, bp.HEIGHT_QUANTITY]) == 1.0 and float(args[I["height_origin"]][0]) == 1.0
-    assert [_lift_step(args, z, kernel) for z in (0.37, 0.384, 0.3999)] == [0.0, 0.0, 0.0]
-    assert _lift_step(args, 0.40, kernel) == pytest.approx(15.0, abs=1e-3)
-    assert float(args[I["episode"]][0, HEIGHT_TERM]) <= bp.HEIGHT_PROGRESS_TOTAL + 1e-3
+    state = _goal_state(args)
+    assert state.best[0] == pytest.approx(1e-4, abs=1e-7) and state.origin[0] == state.best[0]
+    assert [_lift_step(args, z, kernel) for z in (0.37, 0.384, 0.3999)] == pytest.approx([0.0, 0.0, 0.0], abs=1e-5)
+    assert _lift_step(args, 0.40, kernel) == pytest.approx(P_RATE * 1e-4, abs=1e-5)
+    assert float(args[I["episode"]][0, GOAL_TERM]) <= P_RATE * 1e-4 + 1e-5

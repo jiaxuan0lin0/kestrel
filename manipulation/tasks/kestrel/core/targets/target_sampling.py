@@ -348,7 +348,7 @@ class LadderTargetSampler:
     placement a random initialisation).
 
     The ladder's rows k = 1 .. K are the task's layout (``row_labels``: its rows' log labels in row order,
-    ladder.LadderLayout.labels() "01_A0", "02_A1", ..., given by the task at construction; layout T: 28 rows). Each
+    ladder.LadderLayout.labels() "01_A0", "02_A1", ..., given by the task at construction; layout T: 32 rows). Each
     target
     slot ``t`` (this sampler's selected-target order) belongs to one grasp ``g(t)`` (``grasp_of_target``: per slot its
     parent grasp's id, TargetSet.grasp_ids; a grasp's rows share one object, so a rank-local sampler holds whole

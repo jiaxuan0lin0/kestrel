@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import asdict
 from isaaclab.utils.configclass import configclass
 from manipulation.tasks.kestrel.core.rl.runner_cfg import (
-    TRUE_STATE_GROUPS,
     RunnerCfg,
     configure_d2_runner_cfg,
     configure_measured_critic,
@@ -37,18 +36,19 @@ def normalized_columns() -> tuple[dict, dict]:
     """The actor's and the critic's columns that pass the running normalizer's general statistics (every column its own
     mean and std, like the palm position), beyond the policy groups (group -> [[start, end), ...] of its own columns):
     every input live from the episode's first step whose distribution no band or latch switches. Raw, such a column
-    is uncentred (the lift command's H_abs 0.261 +- 0.067 m, mean^2 / var 15) and its first-layer weights train as
-    copies of the bias (the lift command's: cos 0.93 / 0.96 with the bias drift; the actor never formed H_abs - z_ee);
+    is uncentred (the old lift command's height 0.261 +- 0.067 m, mean^2 / var 15) and its first-layer weights train as
+    copies of the bias (cos 0.93 / 0.96 with the bias drift);
     centred, it no longer couples to the bias. In: the critic's reference progress (goal_progress, live from the first
     running tick, which sets the prelift latch; normalized with the policy group until 12-08, when it left the actor),
-    the lift command (the remaining height of the object's surface centroid to the target T, (T - z_obj) / 0.30 m; the
-    actor's from the origin of the object pose it is given and both critic copies), the held hand
-    feed-forward command, the frozen object shape, the critic's remaining-time fraction, the episode's rise dH and the
-    object's remaining height to the target (lift_context, both every tick from the start), the unclamped hand joint
+    the held hand
+    feed-forward command, the frozen object shape, the critic's remaining-time fraction, the unclamped hand joint
     reading, the episode's sensing draws and events with the delivered object pose's age (sensor_context) and its
-    physics draws (physics_context). Raw: the
+    physics draws (physics_context). Raw: what is left to the object's goal (object_goal.py, the actor's from the object pose
+    and the palm it is given and both critic copies, and lift_context's errors at the lift's start and now; the user 12-27:
+    0 at the goal, at constant scales); the
     columns a band or a latch gates or switches - the ladder's band thermometer, the final-band progress, the contact
-    stage and contact memory context, lift_context's carried share, object-off-table flag, lift row counts, slip and LIFTED
+    stage and contact memory context, the rest of lift_context: the carried share, object-off-table flag, lift row counts,
+    slip and LIFTED
     (until 12-02 also C and P's window; until 12-11 the hold-window runs and the put-back's run) (zero or
     constant until their row or the lift-off; a normalizer
     fit while they were constant would inflate them when they activate, its count in the billions adapting slowly) -
@@ -66,24 +66,13 @@ def normalized_columns() -> tuple[dict, dict]:
         PHYSICS_CONTEXT_DIM, PHYSICS_CONTEXT_KEY)
     from manipulation.tasks.kestrel.core.sensing.sensor_model import SENSOR_CONTEXT_DIM, SENSOR_CONTEXT_KEY
 
-    from .mdp.observations import (
-        GRASP_CRITIC_CONTEXT_KEY, LIFT_COMMAND_KEY, LIFT_CONTEXT_KEY, KestrelCriticContextObservation,
-        LiftCommand, LiftContext)
-
-    def column(columns, name):
-        index = columns.index(name)
-        return [index, index + 1]
+    from .mdp.observations import GRASP_CRITIC_CONTEXT_KEY, KestrelCriticContextObservation
 
     # The object shape's width is its table's: the range is open (the whole group).
-    shared = {FEEDFORWARD_COMMAND_KEY: [[0, FEEDFORWARD_COMMAND_DIM]], OBJECT_SHAPE_KEY: [[0, None]]}
-    actor = {LIFT_COMMAND_KEY: [[0, LiftCommand.feature_dim]], **shared}
-    critic = {GOAL_PROGRESS_KEY: [[0, GOAL_PROGRESS_DIM]],
-              TRUE_STATE_GROUPS[LIFT_COMMAND_KEY]: [[0, LiftCommand.feature_dim]],
-              LIFT_COMMAND_KEY: [list(r) for r in LiftCommand.MEASURED_COLUMNS], **shared,
-              GRASP_CRITIC_CONTEXT_KEY: [column(KestrelCriticContextObservation.COLUMNS,
-                                                "remaining_time_fraction")],
-              LIFT_CONTEXT_KEY: [column(LiftContext.COLUMNS, "episode_rise_over_full"),
-                                 column(LiftContext.COLUMNS, "object_remaining_over_full")],
+    actor = {FEEDFORWARD_COMMAND_KEY: [[0, FEEDFORWARD_COMMAND_DIM]], OBJECT_SHAPE_KEY: [[0, None]]}
+    time = KestrelCriticContextObservation.COLUMNS.index("remaining_time_fraction")
+    critic = {GOAL_PROGRESS_KEY: [[0, GOAL_PROGRESS_DIM]], **actor,
+              GRASP_CRITIC_CONTEXT_KEY: [[time, time + 1]],
               HAND_JOINT_READING_KEY: [[0, HandJointReadingObservation.feature_dim]],
               SENSOR_CONTEXT_KEY: [[0, SENSOR_CONTEXT_DIM]], PHYSICS_CONTEXT_KEY: [[0, PHYSICS_CONTEXT_DIM]]}
     return actor, critic
@@ -99,19 +88,17 @@ class KestrelRunnerCfg(RunnerCfg):
     max_iterations = 2300
     num_steps_per_env = 16
     obs_groups = {
-        # lift_command (observations.LiftCommand): the remaining height of the object's surface centroid to the target T
-        # over 0.30 m - T = the robot base's z + H, H ~ U(0.25, 0.35) m drawn at every native start and fixed for the
-        # episode (the actor reads the height of the origin of the object pose it is given; running-normalized with the
-        # other inputs live from the episode start: normalized_columns).
+        # object_goal (mdp/object_goal.py): what is left to the episode's goal pose of the object, for the object and for
+        # the palm that carries it (raw: 0 at the goal, at constant scales).
         # object_shape: the frozen object shape (actor and critic); hand_object_geometry: the actor's per-step
         # keypoint-to-surface geometry of the measured state (core/mdp/hand_object_geometry.py); the critic reads its
         # simulated-state copy hand_object_geometry_true through its own attention readout (__post_init__).
-        "actor": ["policy", "lift_command", "object_shape", "hand_object_geometry"],
+        "actor": ["policy", "object_goal", "object_shape", "hand_object_geometry"],
         "critic": [
             "policy",
             # The reference progress of the simulated state (critic only since 12-08; normalized_columns).
             "goal_progress",
-            "lift_command",
+            "object_goal",
             "grasp_critic_context",
             "contact_stage_context",
             # The ladder (the row thermometer, hold progress, start block and the auxiliary ledgers; raw).
@@ -143,14 +130,26 @@ class KestrelRunnerCfg(RunnerCfg):
     attention_project_square_decay = 0.04
     # The exploration std steps at the actor's adaptive rate.
     std_rate_follows_actor = True
+    # The network of both roles (user 12-28): two Transformer layers over the entity tokens, an LSTM for each token that a gated
+    # MLP joins with the token, two more layers, gated residual blocks as the head; every layer reads the object's surface as
+    # tokens (env.target_hand_geometry). A minibatch is computed in four parts, which fits 8,192 environments in 32 GB.
+    entity_token_layers = 4
+    entity_token_memory = "each"
+    entity_memory_fusion = True
+    entity_surface_tokens = True
+    actor_mlp_head = "gated"
+    critic_mlp_head = "gated"
+    actor_readout_gain = 0.08
+    critic_readout_gain = 0.08
+    micro_batches = 4
 
     def __post_init__(self) -> None:
         configure_true_state_critic(self)
         # User 11-20: the critic also reads the actor's sensing-dependent inputs as the actor reads them - the policy
         # group without its target condition and the executed arm velocity (those two enter once, through policy_true;
         # measured_policy_columns; running-normalized like policy_true, its own statistics)
-        # and the lift command as the actor reads it, from its measured object pose (normalized_columns:
-        # running-normalized like the actor's lift_command and the critic's lift_command_true, the rules' target). The
+        # and the goal columns as the actor reads them, from its measured object pose and palm (raw, like the actor's
+        # object_goal and the critic's simulated object_goal_true). The
         # D2 split state is not added: it is computed from the measured hand joints (in the measured proprioception),
         # the held commands (the proprioception's target error, feedforward_command) and constants. The actor's
         # hand-object tokens are a function of the measured hand joints, the measured object pose in the palm frame
@@ -163,10 +162,10 @@ class KestrelRunnerCfg(RunnerCfg):
             HandJointReadingObservation,
         )
 
-        from .mdp.observations import LiftCommand
+        from .mdp.object_goal import OBJECT_GOAL_KEY, ObjectGoalObservation
 
         configure_measured_critic(self, {"policy": measured_policy_columns(),
-                                         "lift_command": LiftCommand.MEASURED_COLUMNS,
+                                         OBJECT_GOAL_KEY: [[0, ObjectGoalObservation.feature_dim]],
                                          HAND_JOINT_READING_KEY: [[0, HandJointReadingObservation.feature_dim]]},
                                   normalized=("policy",))
         # Every input live from the episode's first step passes the running normalizer (normalized_columns).
@@ -178,12 +177,12 @@ class KestrelRunnerCfg(RunnerCfg):
         self.obs_groups = {**self.obs_groups, "critic": [*self.obs_groups["critic"], HAND_OBJECT_GEOMETRY_TRUE_KEY]}
         configure_runner_cfg(self)
         configure_recurrent_runner_cfg(self, critic_bypass_groups=("contact_memory_context", "fall_clawback_context"))
-        # The big-net recipe (user 12-19, see above): 1024-1024-512-512 heads on the actor and the critic, the actor's
-        # rate moved once per epoch on the ranks' mean epoch KL (rl_games' rule, threshold 0.016), capped at 5e-4
+        # The big-net recipe (user 12-19, see above): 1024-1024-512-512 plain heads (the gated ones are as wide as the
+        # tokens' readout, 1024) on the actor and the critic, the actor's rate moved once per epoch on the ranks' mean epoch KL (rl_games' rule, threshold 0.016), capped at 5e-4
         # (12-25; rl_games caps it at 1e-2).
         self.actor.hidden_dims = [1024, 1024, 512, 512]
         self.critic.hidden_dims = [1024, 1024, 512, 512]
-        # Neither role normalizes its LSTM output or its head's hidden layers (the base's plain heads, readout gain 1).
+        # Neither role normalizes its LSTM output.
         self.actor.recurrent_output_layer_norm = False
         self.critic.recurrent_output_layer_norm = False
         # The critic's head also reads the LSTM's input: the present needs no way through the memory. The actor's does not.

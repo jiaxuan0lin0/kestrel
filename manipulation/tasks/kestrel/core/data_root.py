@@ -23,6 +23,8 @@ DATASETS = DATA_ROOT / "datasets"
 DERIVED_CACHE = DATA_ROOT / "derived_cache"
 # The shape table, in the folder shape/ beside a target set's objects/ (shape/policy_table.py).
 SHAPE_TABLE_FILE = "shape_orientations.pt"
+# The frozen shape encoder that made it, beside it: the policy reads the encoder's local features (shape/local_features.py).
+FROZEN_ENCODER_FILE = "frozen_shape_encoder_v3.pt"
 # A stored location in the data directory starts with this; located() takes any variable's name in its place.
 PREFIX = f"${ENVIRONMENT}/"
 

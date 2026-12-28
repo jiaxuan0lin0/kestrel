@@ -1,8 +1,8 @@
 """The fused lift tick (lift_kernel.py) equals task_state._update_lift's torch steps (LiftState.update with the
 grasp-held masks) bit for bit - every buffer, the set-down edge, the per-tick
-qualification at the rows' tolerances and the height error included (the user 12-11): random ticks with planted NaN /
+qualification at the rows' tolerances and the errors from the goal included (the user 12-11): random ticks with planted NaN /
 infinities / signed zeros and a steady object in some environments (the qualification passes there). No C, P or
-certificate since 12-02: the lift's start (the rise from B10) is the ladder boundary's (test_ladder_event.py)."""
+certificate since 12-02: the lift's start (the errors at B10) is the ladder boundary's (test_ladder_event.py)."""
 from __future__ import annotations
 
 import math
@@ -13,7 +13,7 @@ import torch
 
 from manipulation.tasks.kestrel.task.course.lift import LiftState
 from manipulation.tasks.kestrel.task.course.ladder import ladder_layout
-from manipulation.tasks.kestrel.task.state.centroid_height import CentroidHeight
+from manipulation.tasks.kestrel.task.state.goal_distance import GoalErrors
 from manipulation.tasks.kestrel.task.state.task_state import (KestrelTaskState,
                                                                KestrelTaskStateCfg,
                                                                course_tolerance_bounds)
@@ -68,7 +68,7 @@ def _tracker(n, device, fused, generator):
     t._course_tolerance_bounds, t._ladder_table = BOUNDS, LAYOUT.table(device)
     t.ladder = SimpleNamespace(K=LAYOUT.K)
     # Objects whose surface centroid is their recorded origin.
-    t._fixed_centroid_height = CentroidHeight((torch.arange(n, device=device) % 5).int(), torch.zeros(5, 3, device=device))
+    t._fixed_goal_errors = GoalErrors((torch.arange(n, device=device) % 5).int(), torch.zeros(5, 3, device=device))
     return t
 
 
@@ -84,8 +84,7 @@ def _inputs(n, device, generator, tick, anchor, steady):
     origins = 0.01 * rand(n, 3)
     base = 0.01 * rand(n, 7)
     mass = _special(0.3 * rand(n, 2), generator)
-    # The object's root pose: its z over the same range as the random height targets (row 12's band and both sides of
-    # the target reached), with planted non-finite values and signed zeros (the lift reads the z column in place).
+    # The object's root pose, with planted non-finite values and signed zeros in its height (the lift reads it in place).
     object_pose = torch.rand(n, 7, generator=generator, device=device)
     object_pose[:, 2] = 0.2 * rand(n) - 0.02
     # A steady object (``steady`` > 0): within ``steady`` [m] per axis of its ``anchor`` at every tick (4 mm: inside
@@ -159,15 +158,22 @@ def test_the_fused_lift_tick_equals_the_torch_steps(seed):
     # Surface centroids up to 1 cm off the recorded origins.
     centroid = 0.01 * (2.0 * torch.rand(5, 3, generator=generator, device=device) - 1.0)
     for t in (reference, fused):
-        t.centroid_height.centroid_m.copy_(centroid)
-    # The steady environments (60 %, half of them jittering across the hold radius) and their anchors: z within 2 cm
-    # of the target (the lift rows' tolerances met, row 12's at times).
+        t.goal_errors.centroid_m.copy_(centroid)
+    # The steady environments (60 %, half of them jittering more) and their anchors: within 2 cm of the goal per axis (the
+    # lift rows' tolerances met, row 12's at times), the goal at the object's orientation or up to 20 deg from it.
     draw = torch.rand(n, generator=generator, device=device)
     steady = torch.where(draw < 0.3, 0.004, torch.where(draw < 0.6, 0.008, 0.0))
     anchor = 0.5 * torch.rand(n, 3, generator=generator, device=device)
-    anchor[:, 2] = reference.lift.height_target + 0.04 * torch.rand(n, generator=generator, device=device) - 0.02
+    turn = torch.nn.functional.normalize(torch.randn(n, 4, generator=generator, device=device), dim=-1)
+    goal = torch.cat((anchor + 0.04 * torch.rand(n, 3, generator=generator, device=device) - 0.02,
+                      torch.nn.functional.normalize(turn + 0.1 * torch.randn(n, 4, generator=generator, device=device),
+                                                    dim=-1)), -1)
+    goal[:, 0] = _special(goal[:, 0].clone(), generator)
+    for t in (reference, fused):
+        t.lift.goal_pose_w.copy_(goal)
     for tick in range(64):
         x = _inputs(n, device, generator, tick, anchor, steady)
+        x["object_pose"][:, 3:] = torch.where(steady[:, None] > 0, turn, x["object_pose"][:, 3:])
         previous = {k: v.clone() for k, v in _lift_state(reference.lift).items()}
         if tick in (21, 50):
             ids = torch.arange(tick % 3, n, 7, device=device)
@@ -186,12 +192,14 @@ def test_the_fused_lift_tick_equals_the_torch_steps(seed):
                 seen.add(name)
         qualified |= reference.lift.interval_hold
     untouched = set(_lift_state(reference.lift)) - seen
-    # The row flags, H, z_grasp and T belong to the episode start and the binding; the lift's start (the rise, the tilt
-    # reference, the time) to B10's confirming boundary (start_lift); the slip's reference to the observation
-    # (LiftState.slip).
-    assert untouched <= {"active", "strict", "step_rise", "grasp_height", "height_target", "slip_reference",
-                         "slip_referenced", "c_rise", "reference_quat", "start_time_s"}, untouched
-    assert {"rest_ticks", "slip_referenced", "hold_ticks", "interval_hold", "max_tilt_rad"} <= seen
+    # The row flags, z_grasp and the goal belong to the episode start and the binding; the lift's start (the tilt reference,
+    # the time; the errors from the goal) to B10's confirming boundary (start_lift, start_goal); the slip's reference to the
+    # observation (LiftState.slip).
+    assert untouched <= {"active", "strict", "grasp_height", "goal_pose", "goal_pose_w", "goal_tilt_rad",
+                         "start_distance", "slip_reference", "slip_referenced", "goal_start_error", "goal_started",
+                         "reference_quat", "start_time_s"}, untouched
+    assert {"rest_ticks", "slip_referenced", "hold_ticks", "interval_hold", "max_tilt_rad", "goal_error", "goal_ticks",
+            "interval_goal", "episode_goal_tilt_rad", "episode_start_distance"} <= seen
     # The qualification passed somewhere.
     assert int(qualified.sum()) > 50
     assert {"lifted", "drop_charged", "lift_ticks", "return_ticks", "drop_ticks", "events", "step_charge"} <= seen
@@ -209,28 +217,3 @@ def test_other_layouts_take_the_torch_steps():
     assert not kernel.applies(x["possession"].double())
     t.lifecycle.drop_latched = None
     assert not kernel.applies(x["possession"])
-
-
-@cuda
-def test_the_lift_command_launch_equals_its_torch_column():
-    """observations.LiftCommand's one launch (lift_kernel.LiftCommandKernel) equals its torch column
-    (lift.remaining_height_column) bit for bit on CUDA (the CPU torch column divides where CUDA multiplies by the
-    reciprocal: within one ulp): (T - z_obj) / 30 cm, 0 where not finite, with planted NaN / infinities / signed zeros in
-    the target and the height."""
-    from manipulation.tasks.kestrel.task.course.lift_kernel import LiftCommandKernel
-    from manipulation.tasks.kestrel.task.mdp.observations import LiftCommand
-
-    device, n = "cuda", 4099
-    generator = torch.Generator(device=device).manual_seed(5)
-    target = _special(torch.rand(n, generator=generator, device=device) * 0.6 + 0.6, generator)
-    height = _special(torch.rand(n, generator=generator, device=device) * 1.6, generator)
-    kernel = LiftCommandKernel(device, n)
-    launched = kernel(target, height)
-    expected = LiftCommand.torch_columns(target, height)
-    assert launched.shape == (n, 1) == expected.shape
-    tick_records.assert_bits_equal(launched, expected, "lift_command")
-    torch.testing.assert_close(launched.cpu(), LiftCommand.torch_columns(target.cpu(), height.cpu()), rtol=0.0,
-                               atol=3e-7)
-    assert bool(expected.isfinite().all()) and bool((expected < -1.0).any()) and bool((expected > 2.0).any())
-    assert bool((expected == 0.0).any())
-

@@ -1,6 +1,6 @@
 """The ladder's control-boundary event in the task state (task_state.ladder_step; PLAN_D 2.3, T1): the fused event
 kernel (ladder_kernel.py, the same Warp kernels on the CPU) against the torch steps bit for bit on both layouts - the
-counts of every row, the deepest row, A0's and the switch's anchors, the payment units, the critic's d / c_d, the
+counts of every row, the deepest row, A0's, the switch's and the final hold's anchors, the payment units, the critic's d / c_d, the
 masks, the attempts, payment sizes, the funnel, the snapshot, the row binding, the clocks and the memory coupling log -,
 the switch's binding and coupling log on the new row, the physics tick's interval, the milestone's payment (15 u) and the
 success termination."""
@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from manipulation.tasks.kestrel.task.course import ladder
-from manipulation.tasks.kestrel.task.state.centroid_height import CentroidHeight
+from manipulation.tasks.kestrel.task.state.goal_distance import GoalErrors
 from manipulation.tasks.kestrel.task.state.table_support import SUPPORT_X_M, SUPPORT_Y_M
 from manipulation.tasks.kestrel.task.guidance.contact_memory import ContactMemory
 from manipulation.tasks.kestrel.task.course.lift import LiftState
@@ -154,11 +154,11 @@ def _tracker(n, *, fused, layout="T", seed=0, device="cpu"):
     # The interval's qualification of the current lift row; the slip reference (no boundary touches it since 12-11).
     lift.interval_hold.copy_(flags(0.6))
     lift.slip_referenced.copy_(flags(0.5))
-    # The lift's start at B10's confirmation (start_lift): T, the clock, the object's and the palm's poses it reads,
-    # and the previous start's values it keeps elsewhere.
-    lift.height_target.copy_(0.8 + 0.3 * torch.rand(n, generator=g))
+    # The lift's start at B10's confirmation (start_lift, start_goal): the goal, the clock, the object's and the palm's poses
+    # it reads, and the previous start's values it keeps elsewhere.
+    lift.goal_pose_w[:, 2] = 0.8 + 0.3 * torch.rand(n, generator=g)
     lift.time_s.copy_(5.0 * torch.rand(n, generator=g))
-    lift.c_rise.copy_(torch.where(flags(0.5), 0.2 * torch.rand(n, generator=g), torch.zeros(n)))
+    lift.goal_start_error.copy_(torch.where(flags(0.5)[:, None], 0.2 * torch.rand(n, 2, generator=g), 0.0))
     lift.start_time_s.copy_(torch.rand(n, generator=g))
     lift.reference_quat.copy_(torch.nn.functional.normalize(torch.randn(n, 4, generator=g), dim=-1))
     t._grasp_palm_body_id = 2
@@ -208,13 +208,28 @@ def _tracker(n, *, fused, layout="T", seed=0, device="cpu"):
     t.ladder.interval_pads.copy_(flags(0.6))
     # The centre not below the top at every tick (the out-of-bounds fall rule; drawn last).
     t.ladder.interval_above.copy_(flags(0.9))
-    # Surface centroids up to 3 cm off the recorded origins (drawn last).
+    # Surface centroids up to 3 cm off the recorded origins, and the goals: half of them anywhere on the table at any
+    # orientation, half near the object at any scale of the lift's ruler (drawn last).
     centroid = 0.06 * torch.rand(5, 3, generator=g) - 0.03
+    lift.goal_pose_w[:, :2] = torch.rand(n, 2, generator=g)
+    lift.goal_pose_w[:, 3:] = torch.nn.functional.normalize(torch.randn(n, 4, generator=g), dim=-1)
+    scale = 10.0 ** (-2.0 * torch.rand(n, 1, generator=g))
+    near = torch.cat((object_pose[:, :3] + 0.4 * scale * (torch.rand(n, 3, generator=g) - 0.5),
+                      torch.nn.functional.normalize(object_pose[:, 3:] + scale * torch.randn(n, 4, generator=g), dim=-1)), -1)
+    lift.goal_pose_w.copy_(torch.where(flags(0.5)[:, None], near, lift.goal_pose_w))
+    # The interval's runs and verdicts of the two goal errors (the counting log; cleared where the lift starts).
+    lift.interval_goal.copy_(torch.rand(n, 2, generator=g) < 0.6)
+    lift.goal_ticks.copy_(torch.randint(0, 9, (n, 2), generator=g))
+    lift.hold_ticks.copy_(torch.randint(0, 9, (n,), generator=g))
+    # The goals reached so far: half of the episodes are on the way to their first one.
+    t.ladder.goals_reached.copy_(torch.where(flags(0.5), 0, torch.randint(1, t.ladder.goals, (n,), generator=g)))
     t = _move(t, target) if target != "cpu" else t
-    t._fixed_centroid_height = CentroidHeight((torch.arange(n) % 5).int().to(target), centroid.to(target))
+    t._fixed_goal_errors = GoalErrors((torch.arange(n) % 5).int().to(target), centroid.to(target))
     return t
 
 
+LIFT_FIELDS = ("active", "strict", "slip_referenced", "interval_hold", "interval_goal", "hold_ticks", "goal_ticks", "goal_started",
+               "goal_start_error", "reference_quat", "start_time_s")
 STATE_FIELDS = ("h", "h_max", "lift_streak", "lift_holds", "step_final_contiguous", "ended_final_contiguous", "c", "d", "c_d", "step_payment", "step_deepest", "h0", "confirmed_mask", "paid_mask", "paid_count", "interval_max",
                 "interval_clear", "interval_loaded", "interval_loaded_any", "interval_contact", "interval_pads",
                 "start_source",
@@ -226,7 +241,7 @@ STATE_FIELDS = ("h", "h_max", "lift_streak", "lift_holds", "step_final_contiguou
                 "ended_first_paid_finger", "ended_first_paid_s2", "ended_last_s2", "ended_last_s2_full", "attempts",
                 "delta_counts", "coupling", "interval_supported", "interval_above",
                 "step_supported", "step_new_high", "contact_window", "a0_run", "step_fresh_paid",
-                "step_h_delta")
+                "step_h_delta", "goals_reached", "switch_due", "ended_goals", "ended_given")
 TRACKER_FIELDS = ("episode_course_lambda", "episode_course_level", "episode_position_tolerance_m",
                   "episode_rotation_tolerance_rad", "episode_node_position_tolerance_m",
                   "episode_node_rotation_tolerance_rad", "episode_recall_length_m", "episode_palm_gate",
@@ -245,6 +260,7 @@ def test_event_kernel_matches_the_torch_steps(device, layout):
     anchored = torch.zeros(8192, dtype=torch.bool, device=device)
     switch_anchored = torch.zeros(8192, dtype=torch.bool, device=device)
     started = torch.zeros(8192, dtype=torch.bool, device=device)
+    stages = torch.zeros(10, dtype=torch.long, device=device)
     for step in range(3):
         h_before = torch_tracker.ladder.h.clone()
         active_before = torch_tracker.lift.active.clone()
@@ -255,11 +271,14 @@ def test_event_kernel_matches_the_torch_steps(device, layout):
         anchored |= (h_before == 0) & (state.step_deepest == state.layout.a0_row) & (state.h > state.layout.a0_row)
         switch_anchored |= ((h_before < state.layout.reach_row) & (state.step_deepest == state.layout.reach_row)
                             & (state.h > state.layout.b0_row))
-        # B10 confirmed (a lift row bound from below): start_lift's rise T - z_obj from the surface centroid's height.
+        # B10 confirmed (a lift row bound from below, whatever stages its pose passes with it): the records of the way to
+        # the goal start at the object's errors from it.
         newly = torch_tracker.lift.active & ~active_before
         started |= newly
-        rise = torch_tracker.lift.height_target - torch_tracker.lift_object_height_m
-        assert torch.equal(torch_tracker.lift.c_rise[newly], rise[newly])
+        confirmed = ~state.step_failed & (state.step_deepest == state.layout.final_hold_row)
+        assert torch.equal(newly, confirmed) and torch.equal(torch_tracker.lift.goal_started, newly)
+        assert torch.equal(torch_tracker.lift.goal_start_error[newly], torch_tracker.object_goal_error[newly])
+        stages += torch.bincount(state.h[newly] - state.layout.final_hold_row, minlength=10)
         kernel = fused_tracker._fixed_ladder_kernel
         assert kernel is not None and torch_tracker._fixed_ladder_kernel is None
         assert (kernel._step is not None) == (device == "cuda")
@@ -275,8 +294,7 @@ def test_event_kernel_matches_the_torch_steps(device, layout):
             assert torch.equal(getattr(torch_tracker.ladder, name), getattr(fused_tracker.ladder, name)), (step, name)
         for name in TRACKER_FIELDS:
             assert torch.equal(getattr(torch_tracker, name), getattr(fused_tracker, name)), (step, name)
-        for name in ("active", "strict", "slip_referenced", "interval_hold", "c_rise", "reference_quat",
-                     "start_time_s"):
+        for name in LIFT_FIELDS:
             assert torch.equal(getattr(torch_tracker.lift, name), getattr(fused_tracker.lift, name)), name
         assert torch.equal(torch_tracker.lifecycle.success_hold_steps_count,
                            fused_tracker.lifecycle.success_hold_steps_count)
@@ -292,6 +310,7 @@ def test_event_kernel_matches_the_torch_steps(device, layout):
             t.ladder.interval_max.copy_(torch.cat((limits, depth[:, None]), -1))
             t.ladder.interval_supported.copy_((torch.rand(n, generator=gen) < 0.9).to(limits.device))
             t.lift.interval_hold.copy_((torch.rand(n, generator=gen) < 0.6).to(t.lift.interval_hold.device))
+            t.lift.interval_goal.copy_((torch.rand(n, 2, generator=gen) < 0.6).to(t.lift.interval_goal.device))
             t.ladder.interval_contact.copy_((torch.rand(n, generator=gen) < 0.7).to(t.ladder.interval_contact.device))
             t.ladder.interval_loaded.copy_((torch.rand(n, generator=gen) < 0.8).to(t.ladder.interval_loaded.device))
             t.ladder.interval_pads.copy_((torch.rand(n, generator=gen) < 0.6).to(t.ladder.interval_pads.device))
@@ -309,7 +328,10 @@ def test_event_kernel_matches_the_torch_steps(device, layout):
     # The lift rows: passes, some with a break, a contiguous success, a success after a break.
     assert (ladder_state.lift_holds[:, 2] > 0).all() and (ladder_state.lift_holds[:, 3] > 0).any()
     assert ladder_state.lift_holds[:, 1].sum() < ladder_state.lift_holds[:, 0].sum()
+    assert (ladder_state.lift_holds[:, 4:] > 0).all() and (ladder_state.lift_holds[:, 4:] < ladder_state.lift_holds[:, :1]).any()
+    # The lift started with none, some and all of its nine stages passed.
     assert anchored.any() and switch_anchored.any() and started.any()
+    assert stages[0] > 0 and stages[1:9].sum() > 0 and stages[9] > 0, stages.tolist()
     # The support (layout R): an unsupported interval somewhere and a new episode high.
     assert (~ladder_state.step_supported).any() and ladder_state.step_new_high.any()
 
@@ -348,8 +370,8 @@ def test_a_switch_binds_the_new_rows_finger_part_and_logs_the_coupling_on_it(fus
 @pytest.mark.parametrize("fused", (False, True))
 def test_entering_row_11_starts_the_lift_and_leaves_the_success_hold_clock(fused):
     """Part 3 (the user 12-02): B10's confirmation (entering row 11, here with the final hold completing its segment)
-    starts the lift - the rise T - z_obj stored there -, and no clock restarts (until 12-02 D10 restarted the success-
-    hold clock there for C0's 0.2 s); a later lift row or A0 starts nothing."""
+    starts the lift - the object's errors from its goal stored there -, and no clock restarts (until 12-02 D10 restarted the
+    success-hold clock there for C0's 0.2 s); a later lift row or A0 starts nothing."""
     t = _tracker(4, fused=fused, seed=5)
     rows = t.ladder.layout
     for value in (t.safety.current_table_contacting, t.safety.severe_table_collision_latched,
@@ -361,7 +383,9 @@ def test_entering_row_11_starts_the_lift_and_leaves_the_success_hold_clock(fused
                    ladder.START_SOURCE_POOL)
     t.bind_row(torch.arange(4))
     # Env 0 counts the last geometric row and the final hold at 11; env 1 the whole phase-B segment; env 2 sits on
-    # 11.2's 12th qualifying interval; env 3 holds A0 (its object deeper than every depth band: no anchor).
+    # 11.1's 12th qualifying interval; env 3 holds A0 (its object deeper than every depth band: no anchor). Every goal is
+    # beyond the ruler (no stage met at the start).
+    t.lift.goal_pose_w[:, 0] = 5.0
     t.ladder.c.zero_()
     t.ladder.c[0, rows.final_hold_row - 2:rows.final_hold_row] = 11
     t.ladder.c[1, rows.b0_row:rows.final_hold_row] = 11
@@ -375,14 +399,108 @@ def test_entering_row_11_starts_the_lift_and_leaves_the_success_hold_clock(fused
     t.ladder.interval_supported.fill_(True)
     t.lift.interval_hold.fill_(True)
     t.lifecycle.success_hold_steps_count.fill_(50)
-    t.lift.c_rise.fill_(-1.0)
+    t.lift.goal_start_error.fill_(-1.0)
     t.ladder_step()
     assert t.ladder.h.tolist() == [rows.final_hold_row, rows.final_hold_row, rows.lift_row + 1, rows.a0_row]
     assert t.ladder.step_delta_paid.tolist() == [2, 10, 1, 1]
     assert t.lifecycle.success_hold_steps_count.tolist() == [50, 50, 50, 50]
-    rise = t.lift.height_target - t.lift_object_height_m
-    assert t.lift.c_rise[:2].tolist() == pytest.approx(rise[:2].tolist()) and t.lift.c_rise[2:].tolist() == [-1.0, -1.0]
-    assert t.lift.active.tolist() == [True, True, True, False]
+    at_lift = t.lift.goal_start_error
+    assert torch.equal(at_lift[:2], t.object_goal_error[:2]) and bool((at_lift[2:] == -1.0).all())
+    assert t.lift.active.tolist() == [True, True, True, False] and t.lift.goal_started.tolist() == [True, True, False, False]
+
+
+def _goal_at(t, env, position, rotation):
+    """The goal of environment ``env`` ``position`` [m] above its object's centroid and turned ``rotation`` [rad] about the
+    vertical through it."""
+    pose = t._asset.data.root_link_pose_w.torch[env].double()
+    half = 0.5 * rotation
+    spin = torch.tensor([0.0, 0.0, math.sin(half), math.cos(half)], dtype=torch.float64)
+
+    def turn(q, v):
+        return v + 2.0 * torch.linalg.cross(q[:3], torch.linalg.cross(q[:3], v) + q[3] * v)
+
+    q = pose[3:]
+    centre = t.goal_errors.centroid_m[t.goal_errors.slot[env].long()].double()
+    goal_q = torch.cat((spin[3] * q[:3] + q[3] * spin[:3] + torch.linalg.cross(spin[:3], q[:3]),
+                        (spin[3] * q[3] - spin[:3] @ q[:3])[None]))
+    place = pose[:3] + turn(q, centre) + torch.tensor([0.0, 0.0, position], dtype=torch.float64)
+    t.lift.goal_pose_w[env] = torch.cat((place - turn(goal_q, centre), goal_q)).float()
+
+
+@pytest.mark.parametrize("fused", (False, True))
+def test_the_lift_starts_whatever_stages_are_met_at_b10(fused):
+    """The user 12-27: with 0, 3 and all 9 stages met where B10 is confirmed, h jumps over the final-hold row, and the lift
+    starts all the same - its goal errors, the tilt reference, the time, the interval's fresh runs, the row bound -; the
+    stages pay nothing, now or at the next boundary (pay_holds), and row 12 has to be held."""
+    t = _tracker(4, fused=fused, seed=5)
+    rows = t.ladder.layout
+    for value in (t.safety.current_table_contacting, t.safety.severe_table_collision_latched,
+                  t.safety.excessive_object_contact_latched, t.lifecycle.drop_latched):
+        value.fill_(False)
+    for name in t._env.termination_manager.values:
+        t._env.termination_manager.values[name].fill_(False)
+    t.ladder.start(torch.arange(4), torch.full((4,), rows.final_hold_row - 1), ladder.START_SOURCE_POOL)
+    t.bind_row(torch.arange(4))
+    t.ladder.c.zero_()
+    t.ladder.c[:, rows.final_hold_row - 1] = 11
+    t.ladder.interval_max.fill_(0.0)
+    for name in ("clear", "contact", "loaded", "supported"):
+        getattr(t.ladder, f"interval_{name}").fill_(True)
+    third = ladder.goal_band(3)
+    errors = [(0.5, 0.0), (0.98 * third[0], 0.98 * third[1]), (0.0, 0.0), (0.01, math.radians(5.0))]
+    for env, error in enumerate(errors):
+        _goal_at(t, env, *error)
+    # Values of the ticks before the lift, which its start must clear.
+    t.lift.hold_ticks.fill_(7)
+    t.lift.goal_ticks.fill_(7)
+    t.lift.interval_hold.fill_(True)
+    t.lift.interval_goal.fill_(True)
+    t.lift.goal_start_error.fill_(-1.0)
+    t.lift.start_time_s.fill_(-1.0)
+    t.lift.reference_quat.zero_()
+    t.ladder_step()
+    B10 = rows.final_hold_row
+    assert t.ladder.h.tolist() == [B10, B10 + 3, B10 + 9, B10 + 9] and not t.ladder.step_final.any()
+    assert t.lift.active.all() and t.lift.strict.tolist() == [False, False, True, True]
+    assert t.lift.goal_started.all() and torch.equal(t.lift.goal_start_error, t.object_goal_error)
+    torch.testing.assert_close(t.lift.goal_start_error, torch.tensor(errors), atol=1e-5, rtol=0.0)
+    palm = t._robot.data.body_link_pose_w.torch[:, t._grasp_palm_body_id, 3:7]
+    assert torch.equal(t.lift.reference_quat, palm) and torch.equal(t.lift.start_time_s, t.lift.time_s)
+    assert not t.lift.hold_ticks.any() and not t.lift.goal_ticks.any()
+    assert not t.lift.interval_hold.any() and not t.lift.interval_goal.any()
+    assert t.episode_course_level.tolist() == [B10 + 1, B10 + 4, rows.K, rows.K]
+    # The step pays what is left of B10's own hold; the stages nothing, then or later.
+    assert t.ladder.step_payment.tolist() == pytest.approx([ladder.FINAL_HOLD_UNITS] * 4)
+    kept = t.lift.goal_start_error.clone()
+    t._env.common_step_counter += 1
+    t.ladder.interval_max.fill_(0.0)
+    t.lift.interval_hold.fill_(True)
+    t.ladder_step()
+    # One counted interval each: a twelfth of row 11, 11.3 and 12.
+    assert t.ladder.step_payment.tolist() == pytest.approx([1 / 12, 1 / 12, 100 / 15 / 12, 100 / 15 / 12])
+    assert t.ladder.h.tolist() == [B10, B10 + 3, B10 + 9, B10 + 9]
+    assert not t.lift.goal_started.any() and torch.equal(t.lift.goal_start_error, kept)
+
+
+@pytest.mark.parametrize("fused", (False, True))
+def test_a_failure_at_b10s_last_interval_starts_no_lift(fused):
+    t = _tracker(2, fused=fused, seed=5)
+    rows = t.ladder.layout
+    t.lifecycle.drop_latched.fill_(False)
+    for name in t._env.termination_manager.values:
+        t._env.termination_manager.values[name].fill_(name == "object_out_of_bounds")
+    t.ladder.start(torch.arange(2), torch.full((2,), rows.final_hold_row - 1), ladder.START_SOURCE_POOL)
+    t.bind_row(torch.arange(2))
+    t.ladder.c[:, rows.final_hold_row - 1] = 11
+    t.ladder.interval_max.fill_(0.0)
+    for name in ("clear", "contact", "loaded", "supported"):
+        getattr(t.ladder, f"interval_{name}").fill_(True)
+    for env in range(2):
+        _goal_at(t, env, 0.0, 0.0)
+    before = t.lift.goal_start_error.clone()
+    t.ladder_step()
+    assert t.ladder.h.tolist() == [rows.final_hold_row - 1] * 2 and not t.lift.active.any()
+    assert not t.lift.goal_started.any() and torch.equal(t.lift.goal_start_error, before)
 
 
 def test_the_tick_interval_ignores_the_hand_on_the_table_and_takes_the_hand_load_and_the_reference_possession():

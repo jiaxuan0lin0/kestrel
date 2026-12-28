@@ -9,7 +9,7 @@ from manipulation.tasks.kestrel.core.constants import DECIMATION, PHYSICS_FREQUE
 from manipulation.tasks.kestrel.core.task_state.tracker import duration_to_physics_steps
 from manipulation.tasks.kestrel.task.course.lift import LIFT_CARRY_WINDOW_S, LiftState
 from tests.kestrel.task.test_contract import tracker
-from tests.kestrel.task.ladder_helpers import lift_band
+from tests.kestrel.task.ladder_helpers import lift_band, shifted
 
 DT = 1 / PHYSICS_FREQUENCY_HZ
 HOLD, WINDOW = 48, 12
@@ -38,9 +38,9 @@ class Episode:
 
     def tick(self, *, object_off=False, height=0.10):
         f = lambda v: torch.tensor([float(v)])
-        self.lift.update(final_grasp_held=_b(True), window_grasp_held=_b(True), window_height_band=f(0.05),
+        self.lift.update(final_grasp_held=_b(True), window_grasp_held=_b(True), window_goal_band=f(0.05),
                          hand_off_table=_b(True), possession=_b(True), running=_b(True), base_height=f(height),
-                         object_height=f(height - 0.10), base_quat=torch.tensor([[0.0, 0.0, 0.0, 1.0]]),
+                         goal_error=shifted(f(height - 0.10)), base_quat=torch.tensor([[0.0, 0.0, 0.0, 1.0]]),
                          object_table_contact=_b(not object_off), table_force_n=f(0.0 if object_off else 1.0),
                          weight_n=f(1.0), hand_object_force_n=f(1.0), arm_object_force_n=f(0.0))
         self.index += 1

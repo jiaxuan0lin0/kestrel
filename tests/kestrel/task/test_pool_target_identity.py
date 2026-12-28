@@ -117,8 +117,8 @@ def kestrel_state_env(goals, *, integer_fields=()):
     manager = groups['manager']
     manager.get_term = terms.__getitem__
     manager.active_terms = list(terms)
-    # The episode's lift command H and the sensing model at the training settings (codec v9 / v10: their columns follow).
-    tracker.lift = SimpleNamespace(step_rise=torch.linspace(0.25, 0.35, count),
+    # The episode's lift command and the sensing model at the training settings (codec v9 / v10: their columns follow).
+    tracker.lift = SimpleNamespace(goal_pose=torch.rand(count, 7, generator=torch.Generator().manual_seed(5)),
                                    grasp_height=torch.linspace(0.05, 0.3, count))
     rewards = {key.removeprefix('reward_'): owner for key, owner in groups.items() if key.startswith('reward_')}
     env = SimpleNamespace(
@@ -158,15 +158,16 @@ def test_the_state_has_no_target_column_and_a_round_trip_keeps_the_exact_goal(co
     assert tracker._episode_metrics_goal_index.tolist() == goals
     # What the float32 column would have restored: another valid target's id.
     assert _float32(rounded) == other != rounded
-    # The episode's lift command (codec v27): H and z_grasp (T = the restored base + H; no start height column).
+    # The episode's lift command (codec v27, the goal pose since v39): the goal in the base's frame and z_grasp (the goal in
+    # the world = the restored base times it; no start height column).
     lift = tracker.lift
     assert 'lift.object_start_height' not in codec.columns
-    stored = [value.clone() for value in (lift.step_rise, lift.grasp_height)]
+    stored = [value.clone() for value in (lift.goal_pose, lift.grasp_height)]
     receivers = torch.tensor([2, 0, 1])
-    for value in (lift.step_rise, lift.grasp_height):
+    for value in (lift.goal_pose, lift.grasp_height):
         value.zero_()
     codec.restore_lift_command(receivers, packed)
-    assert torch.equal(lift.step_rise[receivers], stored[0]) and torch.equal(lift.grasp_height[receivers], stored[1])
+    assert torch.equal(lift.goal_pose[receivers], stored[0]) and torch.equal(lift.grasp_height[receivers], stored[1])
     # The object slot (codec v37): captured exactly from the catalog's live slots, never written back (a restore of
     # rows holding other slots leaves the catalog as it was; the runtime refuses such a row before the restore).
     slots = env._object_catalog.global_env_object_index

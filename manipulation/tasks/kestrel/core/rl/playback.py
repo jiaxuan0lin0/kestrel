@@ -11,6 +11,7 @@ from ..checkpoint import store
 from ..checkpoint.schema import IncompatibleCheckpoint
 from ..checkpoint.shared_contract import (
     CATALOG_ENTRIES,
+    apply_fingertip_error_group,
     apply_hand_feedforward_observation_groups,
     contract_diff,
     playback_catalog_diff,
@@ -54,9 +55,16 @@ class PlaybackRunner(OnPolicyRunner):
         self.actuation_probe = None
         self._task_env = env.unwrapped
         apply_hand_feedforward_observation_groups(train_cfg, self._task_env.cfg.actions.task_state)
+        apply_fingertip_error_group(train_cfg, self._task_env.cfg.observations)
         from .model.hand_object_attention import apply_hand_object_attention, attach_hand_object_tokens
 
         apply_hand_object_attention(train_cfg)
+        from .model.entity_tokens import apply_entity_tokens
+
+        apply_entity_tokens(train_cfg)
+        from .model.surface_tokens import apply_surface_tokens, attach_surface_tokens
+
+        apply_surface_tokens(train_cfg)
         from .model.heads import apply_mlp_heads
 
         apply_mlp_heads(train_cfg)
@@ -84,6 +92,7 @@ class PlaybackRunner(OnPolicyRunner):
         physics_draws.changed(self._task_env)
         super().__init__(env, train_cfg, log_dir=None, device=device)
         attach_hand_object_tokens(self.alg, self._task_env)
+        attach_surface_tokens(self.alg, self._task_env)
         validate_actor_distribution(self.alg.actor)
         self._bind_policy_block(train_cfg, policy_block)
 

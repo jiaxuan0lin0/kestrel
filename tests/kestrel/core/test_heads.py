@@ -2,7 +2,8 @@
 agent.actor_mlp_head / agent.critic_mlp_head write each role's own head and its contract records it; the layernorm and
 residual heads carry their LayerNorms on both roles, the residual head's parameter count is the plain big head's within
 5 %, the resnet head's stream starts at LayerNorm(h_t) with identity skips within a stage and a projection at a width
-change, the postln head normalizes after every addition, at the measured gains (GAINS) every normalized head starts the
+change, the postln head normalizes after every addition, the gated head's blocks add a gated branch to the recurrent output,
+at the measured gains (GAINS) every normalized head starts the
 big-net actor's mean and the critic's value at the plain head's scale, and each role's configured readout gain scales
 that role's initial output weight and its contract records it; the recurrent actor and critic run their
 sequence forward and backward with each head; the diagnostics' explained variance and saturation match a direct
@@ -16,7 +17,7 @@ from tensordict import TensorDict
 from manipulation.tasks.kestrel.core.mdp.observations import POLICY_OBSERVATION_DIM
 from manipulation.tasks.kestrel.core.rl import sapg
 from manipulation.tasks.kestrel.core.rl.model.heads import (
-    PostLNLayer, ResidualBlock, StreamLayer, activation_inputs, apply_mlp_heads, hidden_linear_weights,
+    GatedBlock, GatedInput, PostLNLayer, ResidualBlock, StreamLayer, activation_inputs, apply_mlp_heads, hidden_linear_weights,
 )
 from manipulation.tasks.kestrel.core.rl.model.model import OBJECT_INDEX_COLUMN
 from manipulation.tasks.kestrel.core.rl.model.recurrent import RecurrentPointNetModel
@@ -27,12 +28,15 @@ from manipulation.tasks.kestrel.core.rl.update_diagnostics import SATURATION_Z, 
 CONFIG = sapg.SapgConfig()
 BIG_WIDTHS = [1024, 1024, 512, 512]
 # The readout gains at which each head starts at the plain head's output scale (heads.py; runner_cfg's comment).
-GAINS = {"plain": 1.0, "layernorm": 0.10, "residual": 0.08, "resnet": 0.08, "postln": 0.08}
+GAINS = {"plain": 1.0, "layernorm": 0.10, "residual": 0.08, "resnet": 0.08, "postln": 0.08, "gated": 0.08,
+         "gated_wide": 0.08}
 BIG = {name: dict(hidden_dims=BIG_WIDTHS, head=name, readout_gain=gain) for name, gain in GAINS.items()}
 SMALL = {"plain": dict(hidden_dims=[32, 16]), "layernorm": dict(hidden_dims=[32, 16], head="layernorm"),
          "residual": dict(hidden_dims=[32, 16], head="residual", residual_layout=(16, 40, 2)),
          "resnet": dict(hidden_dims=[24, 24, 16, 16], head="resnet"),             # with the small LSTM's 24 units
-         "postln": dict(hidden_dims=[24, 24, 16, 16], head="postln")}
+         "postln": dict(hidden_dims=[24, 24, 16, 16], head="postln"),
+         "gated": dict(hidden_dims=[32, 16], head="gated"),
+         "gated_wide": dict(hidden_dims=[32, 16], head="gated_wide")}
 
 
 def _obs(count, generator, device="cpu"):
@@ -56,7 +60,7 @@ def _models(spec, seed=0, hidden=1024, device="cpu", critic_spec=None):
     return actor.to(device), critic.to(device)
 
 
-@pytest.mark.parametrize("name", ["layernorm", "residual", "resnet"])
+@pytest.mark.parametrize("name", ["layernorm", "residual", "resnet", "gated", "gated_wide"])
 def test_at_one_seed_every_parameter_outside_the_head_starts_as_with_the_plain_head(name):
     """Codex p2heads1 Medium 1: the head draws from its own stream, so the actor's and the critic's LSTM, block embedding
     and every other non-head parameter start bit for bit as with the plain head; the head itself is reproducible."""
@@ -91,7 +95,7 @@ def test_the_normalized_heads_start_at_the_plain_heads_output_scale():
             scale[name][0] += _output_rms(actor, seed) / seeds
             scale[name][1] += _output_rms(critic, seed) / seeds
     assert 0.03 < scale["plain"][0] < 0.08 and 0.03 < scale["plain"][1] < 0.08
-    for name in ("layernorm", "residual", "resnet"):
+    for name in ("layernorm", "residual", "resnet", "gated"):
         for role in (0, 1):
             assert 0.8 < scale[name][role] / scale["plain"][role] < 1.25, (name, role, scale)
 
@@ -191,6 +195,42 @@ def test_the_postln_head_normalizes_after_every_addition_with_the_resnet_shortcu
             torch.testing.assert_close(x4, reference)
 
 
+@pytest.mark.parametrize("kind, inner", [("gated", 64), ("gated_wide", 192)])
+@pytest.mark.parametrize("direct", [False, True])
+def test_the_gated_head_adds_gated_branches_to_the_recurrent_output(direct, kind, inner):
+    """x0 = LN(h_t) + W_e e, e the other head inputs (the block embedding; with ``direct`` the critic's fused inputs too), two
+    blocks x + W3 (SiLU(W1 LN(x)) * W2 LN(x)), inside as wide as the recurrent output or 8/3 of it, the output Linear of x; the
+    head square decay's weights are W_e and every W1, W2, W3; the forward is the hand formula, its products but the output's in
+    bf16."""
+    width, linear = 64, torch.nn.functional.linear
+    half = lambda x, layer: linear(x.bfloat16(), layer.weight.bfloat16())  # noqa: E731
+    for model in _models(BIG[kind], hidden=width, critic_spec=dict(recurrent_inputs_to_heads=direct)):
+        start, first, second, output = model.mlp
+        assert [type(m) for m in model.mlp] == [GatedInput, GatedBlock, GatedBlock, torch.nn.Linear]
+        extra = CONFIG.embedding_dim + (model.lstm.input_size if model.recurrent_inputs_to_heads else 0)
+        assert (start.width, start.extra, start.linear.weight.shape) == (width, extra, (width, extra))
+        hidden = [start.linear, *(layer for block in (first, second) for layer in (block.gate, block.up, block.down))]
+        assert all(a is b.weight for a, b in zip(hidden_linear_weights(model.mlp), hidden, strict=True))
+        assert all(layer.bias is None for layer in hidden) and output.bias is not None
+        assert [layer.out_features for layer in hidden] == [width, *2 * (inner, inner, width)]
+        assert activation_inputs(model.mlp) == [first.gate, second.gate]
+        contract = model.recurrent_contract()["mlp_head"]
+        assert (contract["kind"], contract["width"], contract["inner_width"], contract["blocks"], contract["extra_columns"],
+                contract["readout_gain"], contract["products"]) == (kind, width, inner, 2, extra, 0.08, "bfloat16")
+        obs = _obs(64, torch.Generator().manual_seed(7))
+        model.reset()
+        with torch.no_grad():
+            latent = model.get_latent(obs)
+            assert latent.shape[-1] == width + extra
+            x = latent[:, :width] + half(latent[:, width:], start.linear)
+            for block in (first, second):
+                block.norm.weight.uniform_(0.5, 1.5), block.norm.bias.uniform_(-0.3, 0.3)       # off the initialization
+                z = torch.nn.functional.layer_norm(x, (width,), block.norm.weight, block.norm.bias, 1e-5)
+                x = x + half(torch.nn.functional.silu(half(z, block.gate)) * half(z, block.up), block.down)
+            assert x.dtype == torch.float32
+            torch.testing.assert_close(model.mean_output(latent, obs), linear(x, output.weight, output.bias))
+
+
 @pytest.mark.parametrize("name", ["layernorm", "residual"])
 def test_both_roles_carry_the_layernorms_and_the_residual_head_keeps_the_plain_weight_count(name):
     plain = _models(BIG["plain"])
@@ -257,7 +297,7 @@ def test_each_head_runs_the_recurrent_sequence_forward_and_backward(name):
         assert [type(m).__name__ for m in actor.mlp] == ["Linear", "LayerNorm", "ELU"] * 2 + ["Linear"]
     if name == "residual":
         assert [type(m) for m in actor.mlp][1:3] == [ResidualBlock] * 2 and isinstance(actor.mlp[3], torch.nn.LayerNorm)
-    inputs = 2 if name == "residual" else len(SMALL[name]["hidden_dims"])     # residual: one per block
+    inputs = 2 if name in ("residual", "gated") else len(SMALL[name]["hidden_dims"])     # residual, gated: one per block
     assert len(activation_inputs(actor.mlp)) == inputs and actor.recurrent_contract()["mlp_head"]["kind"] == name
     steps, lanes = 16, 6
     obs = _obs(steps * lanes, torch.Generator().manual_seed(1)).reshape(steps, lanes)
@@ -276,12 +316,15 @@ def _devices():
 
 
 @pytest.mark.parametrize("device", _devices())
-@pytest.mark.parametrize("name", ["plain", "layernorm", "resnet"])
+@pytest.mark.parametrize("name", ["plain", "layernorm", "resnet", "gated"])
 def test_the_diagnostics_match_a_direct_computation_without_host_reads(name, device):
     actor, critic = _models(SMALL[name], hidden=24, device=device)
     with torch.no_grad():
         for module in activation_inputs(actor.mlp):                     # about half the ELU inputs below -3
-            module.bias.fill_(SATURATION_Z)
+            if name == "gated":                                         # no bias: about a third of the wider gate inputs
+                module.weight.mul_(10.0)
+            else:
+                module.bias.fill_(SATURATION_Z)
     optimizer = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=1e-3)
     diagnostics = UpdateDiagnostics({"actor": actor, "critic": critic}, device)
     generator = torch.Generator().manual_seed(5)

@@ -205,6 +205,6 @@ def test_credit_and_shaping_read_physical_s2_and_the_gates_read_reference_finger
     # The fixed-final certificate (the episode metrics' snapshot at the event, A15 (3)): the boundary tick's reference
     # possession, the episode's own band's.
     assert "eligible &= reference_possession" in inspect.getsource(KestrelTaskState._fixed_final)
-    assert "self._fixed_final(self.boundary_reference_possession)" in inspect.getsource(KestrelTaskState.ladder_step)
+    assert "self._fixed_final(self.boundary_reference_possession, alt=alt)" in inspect.getsource(KestrelTaskState.ladder_step)
 
 

@@ -1,5 +1,5 @@
-"""The lift of Kestrel (task/course/lift.py): the drawn rise, the object's exact height target and the
-actor's command, the carry and the object's height error at every row (two-sided, the best-so-far shaping's quantity),
+"""The lift of Kestrel (task/course/lift.py): the start's tensors, the carry and the object's errors from its goal at every
+row (the best-so-far shaping's quantities; here the object only moves up and down, test_goal_distance.py has the poses),
 no drop ending, the lift rows' per-tick qualification from B10's confirmation on (no C, P or contact condition since
 12-02; the user 12-11: every tick of a control interval, the object root's 49-tick ring within 1 cm of its oldest
 sample; that evening the ring anchored at the run's first tick, the old windows' anchor) with table support, the
@@ -12,16 +12,16 @@ import torch
 
 from manipulation.tasks.kestrel.core.mdp.potential import failure_term_names
 from manipulation.tasks.kestrel.task.course.ladder import (
-    FINAL_STAGE_TICK, FINAL_STRICT_TICK, LIFT_TARGET_HEIGHT_RANGE_M, TICKS_PER_LEVEL)
-from manipulation.tasks.kestrel.task.course.tolerances import LIFT_FULL_RISE_M, final_stage_mask
+    FINAL_STAGE_TICK, FINAL_STRICT_TICK, TICKS_PER_LEVEL)
+from manipulation.tasks.kestrel.task.course.tolerances import GOAL_UNIT_M, final_stage_mask
 from manipulation.tasks.kestrel.task.env_cfg import KestrelEnvCfg
 from manipulation.tasks.kestrel.core.constants import DECIMATION
 from manipulation.tasks.kestrel.core.task_state.tracker import duration_to_physics_steps
 from manipulation.tasks.kestrel.task.course.lift import (
-    CRITIC_COLUMNS, LIFT_CARRY_WINDOW_S, LIFT_HEIGHT_BAND_M, SET_DOWN_HAND_FORCE_N,
-    SET_DOWN_WINDOW_S, LiftState)
+    CRITIC_COLUMNS, LIFT_CARRY_WINDOW_S, SET_DOWN_HAND_FORCE_N, START_DISTANCE_SPLIT_M,
+    SET_DOWN_WINDOW_S, GoalLog, LiftState)
 from tests.kestrel.task.test_contract import tracker
-from tests.kestrel.task.ladder_helpers import bind_level, bind_row, lift_band
+from tests.kestrel.task.ladder_helpers import bind_row, goal_band, lift_band, shifted
 
 # The carry window in physics ticks (0.05 s at 240 Hz), whatever the control rate.
 HOLD, STEP, DT = 48, 12, 1 / 240
@@ -38,32 +38,31 @@ def test_the_carry_window_is_a_duration_not_a_control_step():
 
 
 def make(rise=0.01, n=1, active=True, grasp=0.10, strict=False):
-    """A state whose episodes have the lift command ``rise`` (chosen in place of the draw), link8's grasp height
-    ``grasp`` (the ticks' default end-effector height 10 cm is the grasp on the table) and the robot base at REST, its
-    target and command REST + rise (T = the base + H; the object rests at REST, so a full lift rises ``rise``);
+    """A state whose objects have their goal ``rise`` above their rest at REST, not turned, and link8's grasp height
+    ``grasp`` (the ticks' default end-effector height 10 cm is the grasp on the table);
     ``active``: a lift row (B10 confirmed: the qualification and the set-down edge), else a row below them; ``strict``:
     row 12. A 20 Hz control step (STEP ticks; test_lift_rate.py has 60 Hz): an interval qualifies where its 12 ticks do;
     the object ring spans HOLD + 1 ticks (full after 5 steps)."""
     state = LiftState(n, "cpu", DT, hold_steps=HOLD, carry_ticks=STEP, control_ticks=STEP)
     lift_band(state, slice(None), torch.full((n,), active), torch.full((n,), strict))
-    state.step_rise[:] = rise
+    state.goal_pose_w[:, 2] = REST + rise
     state.grasp_height[:] = grasp
-    state.bind_targets(torch.arange(n), torch.full((n,), REST))
     return state
 
 
 def confirm_b10(state, ids=None, height=0.10, object_height=None, quat=(0.0, 0.0, 0.0, 1.0)):
-    """The control boundary that confirms B10 (the ladder event, test_ladder.py): the lift row 11 bound (``active``)
-    and start_lift's record - the rise T - z_obj there, the palm orientation, the time - for the episodes ``ids``
-    (default all); the object's world z ``object_height`` (default: moving with link8 at ``height``). The qualification
-    runs from the next tick."""
+    """The control boundary that confirms B10 (the ladder event, test_ladder.py): the lift row 11 bound (``active``),
+    start_lift's record - the palm orientation, the time - and start_goal's - the errors from the goal there - for the
+    episodes ``ids`` (default all); the object's world z ``object_height`` (default: moving with link8 at ``height``). The
+    qualification runs from the next tick."""
     n = state.active.numel()
     started = torch.ones(n, dtype=torch.bool) if ids is None else torch.as_tensor(ids, dtype=torch.bool)
     if object_height is None:
         object_height = torch.as_tensor(height, dtype=torch.float32) - state.grasp_height + REST
     state.active |= started
-    state.start_lift(started, torch.as_tensor(object_height, dtype=torch.float32).expand(n),
-                     torch.tensor(quat).expand(n, 4))
+    object_height = torch.as_tensor(object_height, dtype=torch.float32).expand(n)
+    state.start_lift(started, torch.tensor(quat).expand(n, 4))
+    state.start_goal(started, shifted(state.goal_pose_w[:, 2] - object_height))
 
 
 def steps(state, count, **kwargs):
@@ -81,10 +80,11 @@ SETTLE = HOLD // STEP + 1
 
 def tick(state, *, held=True, possession=True, off_table=False, height=0.10, table_force=1.0,
          weight=1.0, running=True, quat=(0.0, 0.0, 0.0, 1.0),
-         final=None, object_height=None, window_band=0.05, hand_off=True, hand_force=1.0, arm_force=0.0):
+         final=None, object_height=None, window_band=None, hand_off=True, hand_force=1.0, arm_force=0.0):
     """One physics tick; link8 at ``height``, ``final``: the grasp also at the
     canonical final bands (row 12's; default: whenever held); ``object_height``: the object's world z (default: moving
-    with link8, REST at the grasp height)."""
+    with link8, REST at the grasp height); ``window_band``: the row's tolerance on the object's position error [m] (default
+    row 12's 2 cm, 5 cm at another row)."""
     n = state.active.numel()
 
     def b(value):
@@ -95,9 +95,12 @@ def tick(state, *, held=True, possession=True, off_table=False, height=0.10, tab
 
     if object_height is None:
         object_height = f(height) - state.grasp_height + REST
+    band = goal_band(1.0, n=n).clone()
+    band[:, 0] = torch.where(state.strict, 0.02, 0.05) if window_band is None else window_band
     state.update(final_grasp_held=b(held if final is None else final),
-                 window_grasp_held=b(held if final is None else final), window_height_band=f(window_band),
-                 hand_off_table=b(hand_off), possession=b(possession), running=b(running), base_height=f(height), object_height=f(object_height),
+                 window_grasp_held=b(held if final is None else final), window_goal_band=band,
+                 hand_off_table=b(hand_off), possession=b(possession), running=b(running), base_height=f(height),
+                 goal_error=shifted(state.goal_pose_w[:, 2] - f(object_height)),
                  base_quat=torch.tensor(quat).expand(n, 4),
                  object_table_contact=b(not off_table), table_force_n=f(table_force),
                  weight_n=f(weight), hand_object_force_n=f(hand_force), arm_object_force_n=f(arm_force))
@@ -110,142 +113,83 @@ def test_the_final_stage_mask_is_bands_11_and_12():
     assert not final_stage_mask(torch.tensor([math.nan])).item()
 
 
-def test_every_episode_of_every_stage_draws_its_height():
-    n = 4000
+def test_a_partial_binding_touches_only_its_environments_and_a_reset_keeps_the_starts_tensors():
+    n = 40
     state = LiftState(n, "cpu", DT, hold_steps=HOLD, carry_ticks=STEP, control_ticks=STEP)
-    torch.manual_seed(0)
-    lift_band(state, slice(None), torch.zeros(n, dtype=torch.bool), torch.zeros(n, dtype=torch.bool))
-    first = state.step_rise.clone()
-    assert first.min().item() >= 0.25 and first.max().item() <= 0.35
-    # Uniform over 25-35 cm above the base (the user 11-30: T above the highest valid near start): mean 30 cm, a third
-    # of the episodes in each third.
-    assert LIFT_TARGET_HEIGHT_RANGE_M == (0.25, 0.35)
-    assert first.mean().item() == pytest.approx(0.30, abs=0.004)
-    thirds = torch.histc(first, bins=3, min=0.25, max=0.35) / first.numel()
-    assert (thirds - 1 / 3).abs().max().item() < 0.03
     lift_band(state, slice(None), torch.ones(n, dtype=torch.bool), torch.zeros(n, dtype=torch.bool))
-    second = state.step_rise.clone()
-    assert (first != second).float().mean().item() > 0.99      # every lane's next episode draws again
-    # A reset keeps the course columns; a partial binding touches only its envs.
+    start = [getattr(state, name) for name in ("grasp_height", "goal_pose", "goal_pose_w", "goal_tilt_rad", "start_distance")]
+    for value in start:
+        value.copy_(torch.rand(value.shape))
+    kept = [value.clone() for value in start]
     state.reset()
-    assert torch.equal(state.step_rise, second) and state.active.all()
+    assert state.active.all() and all(map(torch.equal, start, kept))
     ids = torch.tensor([5, 20, n - 1])
     lift_band(state, ids, torch.tensor([False, True, True]), torch.tensor([False, False, True]))
-    assert state.active[ids].tolist() == [False, True, True]
-    untouched = torch.ones(n, dtype=torch.bool)
-    untouched[ids] = False
-    assert torch.equal(state.step_rise[untouched], second[untouched])
+    assert state.active[ids].tolist() == [False, True, True] and int(state.active.sum()) == n - 1
+    assert state.strict.nonzero().flatten().tolist() == [n - 1]
+
+
+def test_the_goal_log_counts_the_success_by_goal_and_what_is_left_at_the_end_of_the_lifts():
+    """Metrics/goal/: the success by the goal's tilt (a class includes its upper limit) and by the start's distance over every
+    counted episode; the way and the turn left at the end and what the progress of either has paid over those that confirmed
+    B10, whatever stages that passed; a lost state has none; a weight 0 (the solver fault) counts nowhere."""
+    n, final = 7, 22
+    lift = LiftState(n, "cpu", DT, hold_steps=HOLD, carry_ticks=STEP, control_ticks=STEP)
+    lift.episode_goal_tilt_rad.copy_(torch.deg2rad(torch.tensor([10.0, 29.0, 31.0, 59.0, 80.0, 110.0, 5.0])))
+    lift.episode_start_distance.copy_(torch.tensor([0.1, START_DISTANCE_SPLIT_M, 0.5, 0.6, 0.2, 0.7, 0.1]))
+    lift.goal_error[:, 0] = torch.tensor([0.01, 0.02, 0.5, math.nan, 0.0, 0.03, 0.0])
+    lift.goal_error[:, 1] = torch.deg2rad(torch.tensor([0.0, 20.0, 0.0, 0.0, 40.0, 90.0, 0.0]))
+    ladder = SimpleNamespace(ended_final=torch.tensor([True, False, False, False, True, False, True]),
+                             ended_h=torch.tensor([32, final, 5, final, 32, final + 9, 32]),
+                             layout=SimpleNamespace(final_hold_row=final))
+    paid = torch.tensor([[10.0, 2.0], [0.0, 4.0], [7.0, 7.0], [7.0, 7.0], [20.0, 0.0], [6.0, 2.0], [7.0, 7.0]])
+    log = GoalLog(lift, ladder, SimpleNamespace(goal_paid=paid))
+    log.add(torch.arange(n), torch.tensor([1.0] * 6 + [0.0], dtype=torch.float64))
+    expected = {"success_tilt_0_30deg": [1, 2], "success_tilt_30_60deg": [0, 2], "success_tilt_60_90deg": [1, 2],
+                "success_start_near": [2, 3], "success_start_far": [0, 3], "position_at_end_cm": [6, 4],
+                "rotation_at_end_deg": [150, 4], "position_paid": [36, 4], "rotation_paid": [8, 4]}
+    drained = log.drain()
+    assert tuple(drained) == log.TAGS == tuple(f"Metrics/goal/{name}" for name in expected)
+    for name, pair in expected.items():
+        assert drained[f"Metrics/goal/{name}"] == pytest.approx(pair, abs=2e-3), name
+    assert all(pair == [0.0, 0.0] for pair in log.drain().values())
 
 
 def test_the_tracker_binds_the_lift_row_after_the_final_hold():
     t = tracker(3)
-    # Layout T: B0 (k 12), the final hold "B10" (k 22), the lift rows "11" (k 23) and "11.2" (k 24).
+    # Layout T: B0 (k 12), the final hold "B10" (k 22), the lift rows "11" (k 23) and "11.1" (k 24).
     bind_row(t, slice(None), torch.tensor([12, 22, 23]))
-    assert [t.ladder.layout.rows[k - 1].name for k in (12, 22, 23, 24)] == ["B0", "B10", "11", "11.2"]
-    # Only the lift rows (11 ... 11.8, 12) run the hold windows; every episode draws a height (the actor's command).
+    assert [t.ladder.layout.rows[k - 1].name for k in (12, 22, 23, 24)] == ["B0", "B10", "11", "11.1"]
+    # Only the lift rows (11 ... 11.8, 12) run the hold windows.
     assert t.lift.active.tolist() == [False, False, True]
-    assert ((t.lift.step_rise >= 0.20) & (t.lift.step_rise <= 0.35)).all()
     assert t.episode_contact_required.tolist() == [False, False, True]
     assert t.episode_course_level.tolist() == [12, 22, 23]
     bind_row(t, slice(None), torch.tensor([24, 24, 24]))
     assert t.lift.active.all() and not t.lift.strict.any()
 
 
-def _lift_command(state, measured_z, true_z):
-    """observations.LiftCommand over ``state`` with the height ``measured_z`` of the object pose the actor reads and the simulated one
-    ``true_z`` (N,) (callables: read at every call)."""
-    from manipulation.tasks.kestrel.task.mdp.observations import LiftCommand
-
-    def pose():
-        value = torch.zeros(len(state.step_rise), 7)
-        value[:, 2] = measured_z()
-        value[:, 6] = 1.0
-        return value
-
-    command = LiftCommand.__new__(LiftCommand)
-
-    class Tracker:
-        lift = state
-        lift_object_height_m = property(lambda self: true_z())
-
-    command._tracker = Tracker()
-    command._kernel = None
-    command._sensors = SimpleNamespace(object_frame_pose_w=lambda measured=True: pose())
-    return command
-
-
-def test_the_lift_command_is_the_base_relative_target_minus_the_measured_height():
-    """The actor's one lift column (observations.LiftCommand; the user 11-28, LIFT_SUPPORT.md 0.1 / 0.2): (T - its own
-    noisy object height) / LIFT_FULL_RISE_M (30 cm); T = the episode's robot base height + H (the
-    user 11-30: "用基座高度这样相对固定", "为什么不 T = 基座 + U(20, 35) cm"), bound at the start and fixed for the episode - the
-    actor's noisy reading never anchors it; B10's confirmation only records the rise T - z_obj there from the TRUE
-    height (the height record's normaliser; C's until 12-02); the critic's true copy reads the simulated height against
-    the same T. Later ticks keep the rise; a new episode's start binds T again."""
-    assert LIFT_FULL_RISE_M == 0.30
-    state = make(rise=0.04, n=2, active=False)
-    state.step_rise[:] = torch.tensor([0.12, 0.25])
-    state.bind_targets(torch.arange(2), torch.tensor([0.80, 0.70]))
-    true_z = torch.tensor([0.80, 0.70])
-    noisy = torch.tensor([0.005, -0.004])
-    command = _lift_command(state, lambda: true_z + noisy, lambda: true_z)
-
-    def column(measured=True):
-        return command(None, measured=measured)[:, 0]
-
-    target = torch.tensor([0.80, 0.70]) + state.step_rise
-    assert column().tolist() == pytest.approx(((target - true_z - noisy) / 0.30).tolist(), abs=1e-6)
-    assert column(False).tolist() == pytest.approx(((target - true_z) / 0.30).tolist(), abs=1e-6)
-    for _ in range(STEP):                                       # on the table, before B10's confirmation
-        tick(state, object_height=true_z)
-    true_z = torch.tensor([0.83, 0.70])
-    confirm_b10(state, ids=[True, False], object_height=true_z)  # B10 confirmed (environment 0), the object 3 cm up
-    assert state.active.tolist() == [True, False]
-    assert state.height_target.tolist() == pytest.approx([0.80 + 0.12, 0.70 + 0.25])     # T unchanged
-    assert state.c_rise.tolist() == pytest.approx([0.80 + 0.12 - 0.83, 0.0], abs=1e-6)  # the rise from B10
-    assert column().tolist() == pytest.approx([(0.09 - 0.005) / 0.30, (0.25 + 0.004) / 0.30], abs=1e-6)
-    assert column(False).tolist() == pytest.approx([0.09 / 0.30, 0.25 / 0.30], abs=1e-6)
-    # Lifted 10 cm: T and the rise stay.
-    true_z = torch.tensor([0.93, 0.70])
-    steps(state, 1, object_height=true_z, off_table=True)
-    assert state.height_target.tolist() == pytest.approx([0.80 + 0.12, 0.70 + 0.25])
-    assert state.c_rise.tolist() == pytest.approx([0.09, 0.0], abs=1e-6)                 # kept
-    # Never cut (user 12-25): 60 cm above T reads -2, 1 m below it 3.33.
-    true_z = torch.tensor([0.80 + 0.12 + 0.60, 0.70 + 0.25 - 1.0])
-    noisy = torch.zeros(2)
-    assert column(False).tolist() == pytest.approx([-2.0, 1.0 / 0.30])
-    # A new episode: the start binds T again on its own base (here 1 cm lower: the table-height draw), the rise cleared.
-    state.reset(torch.tensor([0]))
-    state.bind_targets(torch.tensor([0]), torch.tensor([0.79]))
-    assert state.height_target[0].item() == pytest.approx(0.79 + 0.12) and state.c_rise[0].item() == 0.0
-
-
-def test_row_12_needs_the_object_within_the_band_of_its_target_and_row_11_its_wider_tolerance():
-    """Row 12's qualification needs |z_obj - target| <= LIFT_HEIGHT_BAND_M (1.5 cm since 11-28) on every tick, the
-    target the base + H fixed from the start (the user 11-30; until then z_obj(C) + dH); row 11's within its own
-    tolerance (5 cm here). link8's height is no criterion."""
-    assert LIFT_HEIGHT_BAND_M == 0.015
-    for offset, inside in ((0.014, True), (-0.014, True), (0.016, False), (-0.016, False)):
+def test_row_12_needs_the_object_within_the_band_of_its_goal_and_row_11_its_wider_tolerance():
+    """Row 12's qualification needs the object within its tolerance (2 cm) of the goal on every tick, the goal fixed from the
+    start; row 11's within its own (5 cm here). link8's height is no criterion."""
+    for offset, inside in ((0.019, True), (-0.019, True), (0.021, False), (-0.021, False)):
         for strict in (True, False):
-            state = make(rise=0.05, grasp=0.10, strict=strict)   # target REST + 5 cm
+            state = make(rise=0.05, grasp=0.10, strict=strict)   # the goal at REST + 5 cm
             confirm_b10(state, height=0.10)                      # B10 confirmed with the object at rest
-            assert state.height_target.item() == pytest.approx(REST + 0.05, abs=1e-6)
             assert steps(state, SETTLE, height=0.15 + offset, off_table=True) == (inside or not strict), (offset, strict)
-            assert state.height_error.item() == pytest.approx(abs(offset), abs=1e-6)
-    # B10 confirmed with the object 2 cm up (lifted before): the target stays, the rise from there is 3 cm.
+            assert state.goal_error[0].tolist() == pytest.approx([abs(offset), 0.0], abs=1e-6)
+    # B10 confirmed with the object 2 cm up (lifted before): the way from there is 3 cm.
     state = make(rise=0.05, strict=True)
     confirm_b10(state, height=0.12)
-    assert state.height_target.item() == pytest.approx(REST + 0.05, abs=1e-6)
-    assert state.c_rise.item() == pytest.approx(0.03, abs=1e-6)
-    assert not steps(state, SETTLE, height=0.17, off_table=True)
+    assert state.goal_start_error[0].tolist() == pytest.approx([0.03, 0.0], abs=1e-6)
+    assert not steps(state, SETTLE, height=0.18, off_table=True)
     assert steps(state, SETTLE, height=0.15, off_table=True)
-    # The object slipped 2 cm down in the hand: link8 at its old height, the object out of the band.
+    # The object slipped 3 cm down in the hand: link8 at its old height, the object out of the band.
     state = make(rise=0.05, strict=True)
     confirm_b10(state, height=0.10)
-    assert not steps(state, SETTLE, height=0.15, off_table=True, object_height=REST + 0.03)
+    assert not steps(state, SETTLE, height=0.15, off_table=True, object_height=REST + 0.02)
     state.reset()
     assert not state.lifted_off.item() and state.rise.item() == 0.0 and not state.interval_hold.item()
-    assert state.hold_ticks.item() == 0
-    assert state.height_target.item() == pytest.approx(REST + 0.05, abs=1e-6)   # the start's, kept by the reset
+    assert state.hold_ticks.item() == 0 and not state.goal_start_error.any()
 
 
 def test_the_qualification_runs_from_b10s_confirmation_at_the_final_bands_without_s2_or_p():
@@ -298,16 +242,18 @@ def test_reset_clears_the_episode_but_keeps_the_course_columns():
         tick(state, height=0.13, off_table=True)
     state.reset(torch.tensor([0]))
     assert state.lifted_off.tolist() == [False, True] and state.hold_ticks.tolist() == [0, STEP]
-    assert state.active.all() and state.step_rise.tolist() == pytest.approx([0.04, 0.04])
-    # The start's tensors stay (start_ladder writes them before the reset); the rise from B10 does not.
-    assert state.height_target.tolist() == pytest.approx([REST + 0.04] * 2)
-    assert state.c_rise.tolist() == pytest.approx([0.0, 0.04], abs=1e-6)
-    observation = state.observation(torch.tensor([REST, REST + 0.03]), torch.tensor([0.0, 0.3]), torch.tensor([1, 4]))
-    assert observation.shape == (2, len(CRITIC_COLUMNS)) == (2, 8)
-    column = CRITIC_COLUMNS.index("episode_rise_over_full")
-    assert observation[:, column].tolist() == pytest.approx([0.04 / 0.30] * 2)
-    column = CRITIC_COLUMNS.index("object_remaining_over_full")
-    assert observation[:, column].tolist() == pytest.approx([0.04 / 0.30, 0.01 / 0.30], abs=1e-6)
+    # The start's tensors stay (start_ladder writes them before the reset); the errors at B10 do not.
+    assert state.active.all() and state.goal_pose_w[:, 2].tolist() == pytest.approx([REST + 0.04] * 2)
+    assert state.goal_start_error.flatten().tolist() == pytest.approx([0.0, 0.0, 0.04, 0.0], abs=1e-6)
+    observation = state.observation(torch.tensor([[0.60, 3.0], [0.01, 0.2]]), torch.tensor([0.0, 0.3]),
+                                    torch.tensor([1, 4]), torch.tensor([1.0, 0.0]))
+    assert observation.shape == (2, len(CRITIC_COLUMNS)) == (2, 11)
+    column = CRITIC_COLUMNS.index("goal_position_at_start_over_unit")
+    assert GOAL_UNIT_M == 0.20 and observation[:, column].tolist() == pytest.approx([0.0, 0.2], abs=1e-6)
+    # Never cut (the user 12-25).
+    column = CRITIC_COLUMNS.index("goal_position_over_unit")
+    assert observation[:, column].tolist() == pytest.approx([3.0, 0.05], abs=1e-6)
+    assert observation[:, CRITIC_COLUMNS.index("goal_rotation")].tolist() == pytest.approx([3.0, 0.2], abs=1e-6)
     assert observation[:, CRITIC_COLUMNS.index("slip_over_scale")].tolist() == pytest.approx([0.0, 10.0])
     # The counts over the hold's control intervals (4 at this 20 Hz step, 12 at 60 Hz).
     assert observation[:, CRITIC_COLUMNS.index("lift_row_count_fraction")].tolist() == [0.25, 1.0]
@@ -329,13 +275,13 @@ def test_no_drop_ending_in_the_recipe_the_return_drop_charge_is_its_own_term():
     assert not hasattr(cfg.rewards, "carried_weight_record") and not hasattr(cfg.rewards, "lift_height_progress")
     assert not hasattr(cfg.rewards, "lift_height_potential") and not hasattr(cfg.rewards, "lift_load_record")
     assert not hasattr(cfg.rewards, "table_unloading_progress") and not hasattr(cfg.rewards, "lift_certificate")
-    # The height's shaping (the user 11-30): experiment 2's best-so-far |z - T| (best_progress.py), its own term, a
-    # counted term of the fall claw-back; no per-step level, no success bonus.
+    # The goal's shaping (the user 11-30, 12-27): the best-so-far position and rotation errors (best_progress.py), one term,
+    # a counted term of the fall claw-back; no per-step level, no success bonus.
     from manipulation.tasks.kestrel.task.mdp.rewards import FALL_CLAWBACK_UNCOUNTED
 
-    height = cfg.rewards.height_progress
-    assert height.weight == 1.0 and height.params == {"term": "height_progress"}
-    assert "height_progress" not in FALL_CLAWBACK_UNCOUNTED
+    goal = cfg.rewards.object_goal_progress
+    assert goal.weight == 1.0 and goal.params == {"term": "object_goal_progress"}
+    assert "object_goal_progress" not in FALL_CLAWBACK_UNCOUNTED
     assert not hasattr(cfg.rewards, "lift_height_level") and not hasattr(cfg.rewards, "lift_success_bonus")
 
 
@@ -345,7 +291,7 @@ def test_the_set_down_edge_releases_the_slip_once_per_rest_and_changes_no_row_an
     tick of SET_DOWN_WINDOW_S (12 ticks) releases the slip's reference once - the run saturates, an uninterrupted rest
     releases nothing more, the next observation takes the reference again; a hand force above it restarts the run, and
     a new rest releases again. Below the lift rows, in the air or with the hand on the object nothing happens. The
-    rows, T and the rise stay; nothing is charged."""
+    rows and the errors at B10 stay; nothing is charged."""
     assert (SET_DOWN_HAND_FORCE_N, SET_DOWN_WINDOW_S) == (0.1, 0.05)
     state = make(rise=0.10, active=False)
     assert state.set_down_window == STEP
@@ -365,8 +311,7 @@ def test_the_set_down_edge_releases_the_slip_once_per_rest_and_changes_no_row_an
     tick(state, off_table=False, hand_force=0.1)      # at the limit: the run's 12th tick, the edge
     assert not state.slip_referenced.item() and state.rest_ticks.item() == STEP
     assert state.active.item() and not state.strict.item() and state.step_charge.item() == 0.0
-    assert state.height_target.item() == pytest.approx(REST + 0.10, abs=1e-6)
-    assert state.c_rise.item() == pytest.approx(0.10, abs=1e-6)
+    assert state.goal_start_error[0].tolist() == pytest.approx([0.10, 0.0], abs=1e-6)
     state.slip(here)                                  # retaken at the next observation
     for _ in range(3 * STEP):                         # still resting: no second release
         tick(state, off_table=False, hand_force=0.0)

@@ -7,7 +7,7 @@ Training code. Runs on one GPU, one machine or a Slurm cluster.
 Linux, an NVIDIA GPU with driver 580 or newer, and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
+git clone https://github.com/jiaxuan0lin0/kestrel && cd kestrel
 ```
 
 ## Train

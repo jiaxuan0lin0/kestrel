@@ -27,7 +27,7 @@ import torch.nn.functional as F
 
 from ..constants import POLICY_FREQUENCY_HZ
 from .model.d2 import SPLIT_GROUP, TEACHER_GROUP
-from .sequence_storage import SEQUENCE_LENGTH, unpad
+from .sequence_storage import SEQUENCE_LENGTH, unpad, valid_rows
 from .split_head import load_label
 
 # The hand FIR (the former hand smoothness high-pass, 2026-11-15): its low-pass cutoff [Hz], 0.4 x Nyquist at the 20 Hz
@@ -162,7 +162,7 @@ class SplitTeacher:
         if cache is None:
             return
         masks = cache["masks"]
-        steps = masks.T.nonzero(as_tuple=True)
+        steps = valid_rows(masks)
         latent = cache["latent"].detach()
         state = cache["head_obs"][SPLIT_GROUP].to(latent)
         load_n = unpad(cache["obs"][TEACHER_GROUP], steps, len(masks)).to(latent)

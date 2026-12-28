@@ -91,7 +91,7 @@ def test_a_replayed_window_gives_the_memory_before_the_frame_from_the_episode_st
     models = (actor, critic)
     stream, dones = _stream()
     burn = BurnIn(models, stream[0], torch.arange(LANES), steps=K, cadence=CADENCE, hold=HOLD)
-    assert burn.length == K + CADENCE - 1 and burn.boundaries == 2 and burn.depth == burn.length + HOLD + 1
+    assert burn.length == K + CADENCE - 1 and burn.boundaries == 3 and burn.depth == burn.length + HOLD + 1
     # Window widths: the actor's and the critic's policy group once (without the object index and the target
     # condition, rebuilt from the restored frame's observation), the critic's progress.
     width = stream[0]["policy"].shape[-1]

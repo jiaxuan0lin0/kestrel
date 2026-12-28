@@ -100,7 +100,7 @@ def fetch(files: list[File], root: Path, repo: str | None, revision: str) -> Non
 
 def training_files() -> list[str]:
     """What a run of the default target set reads from the data directory (the manifest's paths)."""
-    from manipulation.tasks.kestrel.core.data_root import shape_table_path, stored
+    from manipulation.tasks.kestrel.core.data_root import FROZEN_ENCODER_FILE, shape_table_path, stored
     from manipulation.tasks.kestrel.core.targets.defaults import (
         KESTREL_TARGET_SET, HAND_ROPE_FIELD_FILES, NEAR_START_ROWS_FILE, BASIC_HAND_TABLES)
     from manipulation.tasks.kestrel.core.targets.target_set import load
@@ -111,7 +111,9 @@ def training_files() -> list[str]:
     objects = Path(target_set.asset_roots["v3_mass"])
     paths = [Path(target_set.asset_roots[spec["root"]]) / spec["path"]
              for item in target_set.metadata["objects"] for spec in (item["usd"], item["geometry"])]
-    paths += [objects / name for name in ("point_token_table.npz", "object_sdf_1p5mm.npz")] + [shape_table_path(objects)]
+    shapes = shape_table_path(objects)
+    paths += [objects / name for name in ("point_token_table.npz", "object_sdf_1p5mm.npz")]
+    paths += [shapes, shapes.with_name(FROZEN_ENCODER_FILE)]
     paths += [tables / (name + suffix) for name in TABLES for suffix in ("", ".header.json")]
     paths += [field / name for name in HAND_ROPE_FIELD_FILES.values()] + [tables / NEAR_START_ROWS_FILE]
     return sorted(stored(path).removeprefix(f"${ENVIRONMENT}/") for path in paths)

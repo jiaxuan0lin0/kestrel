@@ -110,7 +110,7 @@ Paths without `train/` are in `scripts/kestrel/`. `train/prepare.sh` runs all of
 [Make the training data yourself](../../../train/PREPARE.md).
 
 The objects have three more tables. Surface tokens (`point_token_table.npz`) and signed distance fields (`object_sdf_1p5mm.npz`)
-are in the object directory that `asset_locations.json` names, shape codes (`shape_orientations.pt`) in the folder `shape/` beside it.
+are in the object directory that `asset_locations.json` names, shape codes (`shape_orientations.pt`) and their encoder in the folder `shape/` beside it.
 
 ### Paths for a new target set
 
@@ -125,7 +125,7 @@ other objects, pass the paths:
 | `env.actions.task_state.hand_rope_sdf_path` | `object_sdf_1p5mm.npz` |
 | `env.events.reset_scene.params.near_start_row_table_path` | `near_start_rows.npz` |
 | `env.point_token_table_path` | `point_token_table.npz` |
-| `env.shape_table_path` | `shape_orientations.pt` |
+| `env.shape_table_path` | `shape_orientations.pt`, with `frozen_shape_encoder_v3.pt` beside it |
 
 The settled poses, the arm start table, the grasp heights and the reference contacts are always found by the kind in their
 header.

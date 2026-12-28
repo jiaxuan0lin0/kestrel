@@ -15,21 +15,25 @@ from .advantage_scale import NO_ADVANTAGE_SCALE_CONTRACT
 from ..core.checkpoint.start_contract import settled_wrap_start
 from ..core.mdp.arm_grasp_heights import generation_parameters as arm_grasp_height_parameters
 from ..core.mdp.object_velocity import OBJECT_ANGULAR_VELOCITY_SCALE_RAD_S, OBJECT_LINEAR_VELOCITY_SCALE_M_S
+from ..core.mdp.observations import FINGERTIP_ERROR_KEY
 from ..core.mdp.settled_wrap import WRAP_START_SHARE
+from ..core.mdp.target_hand_geometry import TARGET_HAND_GEOMETRY_KEY, target_hand_geometry_contract
+from .mdp.fingertip_error import fingertip_error_contract
+from .mdp.object_goal import OBJECT_GOAL_KEY, object_goal_contract
 from .mdp.observations import ReferenceProgressObservation
 from .guidance.contact_memory import CONTRACT as CONTACT_MEMORY_CONTRACT
-from .course.ladder import (AIRBORNE_LOOSE_HEIGHT_M, AIRBORNE_LOOSE_PAD_ANGLE_RAD, AIRBORNE_LOOSE_PAD_WAY_M,
+from .course.goal_pose import goal_pose_contract
+from .course.next_goal import next_goal_contract
+from .course.ladder import (AIRBORNE_LOOSE_PAD_ANGLE_RAD, AIRBORNE_LOOSE_PAD_WAY_M,
                             AIRBORNE_LOOSE_POSITION_M, AIRBORNE_LOOSE_ROTATION_RAD, COUNTING_POLICY,
-                            FINAL_STAGE_TICK, FINAL_STRICT_TICK, LIFT_TARGET_HEIGHT_RANGE_M, LIFT_ROW_ALPHAS,
-                            LIFT_ROW_NAMES,
+                            FINAL_STAGE_TICK, FINAL_STRICT_TICK, LIFT_ROW_ALPHAS, LIFT_ROW_NAMES,
                             START_SOURCE_NAMES, STRICT_ROW_TOTAL, ladder_layout)
 from .mdp.rewards import LADDER_MILESTONE_WEIGHT
-from .course.tolerances import (COURSE_REFERENCE_POSITION_M, COURSE_REFERENCE_ROTATION_RAD, PAD_ANGLE_BAND_RULE,
-                                PALM_FINAL_POSITION_M, PALM_FINAL_ROTATION_RAD, LIFT_FULL_RISE_M)
+from .course.tolerances import (COURSE_REFERENCE_POSITION_M, COURSE_REFERENCE_ROTATION_RAD, GOAL_REFERENCE_POSITION_M,
+                                GOAL_UNIT_M, PAD_ANGLE_BAND_RULE, PALM_FINAL_POSITION_M, PALM_FINAL_ROTATION_RAD)
 from .mdp.observations import ladder_context_columns
 from .course.palm_points import PALM_POINT_NAMES, PALM_POINTS_M, PALM_POINTS_RULE
-from .course.lift import (LIFT_CARRY_WINDOW_S, LIFT_HEIGHT_BAND_M,
-                          SET_DOWN_HAND_FORCE_N, SET_DOWN_WINDOW_S)
+from .course.lift import LIFT_CARRY_WINDOW_S, SET_DOWN_HAND_FORCE_N, SET_DOWN_WINDOW_S
 from manipulation.robots.fr3_h22_geometry import FR3_BASE_BODY_NAME, FR3_FLANGE_BODY_NAME
 from .state.task_state import course_tolerance_bounds
 from ..core.targets.reference_contacts import reference_table_digest
@@ -44,10 +48,9 @@ from .guidance.reference_depth import reference_depth_contract
 
 
 # The critic's lift context (lift.LiftState.observation; since 11-25 the band is the ladder_context thermometer).
-LIFT_CONTEXT_ENCODING = ("episode_rise_dH_over_full_the_surface_centroids_remaining_height_target_minus_z_obj_over_"
-                         "full_carried_share_object_off_table_the_current_ordinary_lift_rows_and_"
-                         "row_12s_cumulative_counts_over_12_each_0_elsewhere_slip_lifted_dH_and_"
-                         "remaining_height_running_mean_std_normalized_the_flags_shares_counts_and_records_unnormalized")
+LIFT_CONTEXT_ENCODING = ("the_objects_position_error_from_the_goal_at_the_lifts_start_and_now_over_the_unit_its_rotation_"
+                         "error_then_and_now_in_rad_carried_share_object_off_table_the_current_ordinary_lift_rows_and_"
+                         "row_12s_cumulative_counts_over_12_each_0_elsewhere_slip_lifted_unnormalized")
 # Every environment is a PPO training lane; the target sampler pools the stochastic native hover-start episodes
 # (ladder.START_SOURCE_*) of every SAPG block, the balanced tail keeps every block's own.
 LADDER_EVIDENCE = {
@@ -66,12 +69,12 @@ LADDER_RULES = {
              "confirmed_b_row_skipped_after_ladder_a_b1_to_b9_palm_band_j_and_the_five_pads_"
              "worst_way_angle_band_j_the_hand_loaded_no_reach_recheck_b10_the_final_hold_final_bands_reference_"
              "S2_every_tick_parallel_nested_only_b10_promotes_to_the_lift_rows_every_hold_interval_valid_no_overload_"
-             "the_hand_arm_bracket_table_contact_gates_no_row_hold_latch_no_lift_off_row_lift_rows_11_11p2_11p4_11p6_"
+             "the_hand_arm_bracket_table_contact_gates_no_row_hold_latch_no_lift_off_row_nine_lift_rows_11_11p1_to_"
              "11p8_from_b10s_confirmation_12_qualifying_control_intervals_counted_over_the_episode_a_break_keeps_the_"
              "count_one_row_per_interval_an_interval_qualifies_where_every_tick_does_no_contact_condition_hand_off_"
-             "the_table_the_object_may_rest_on_it_its_surface_centroid_within_"
-             "the_rows_height_tolerance_5p0_4p3_3p6_2p9_2p2cm_of_T_at_b3s_airborne_palm_and_pad_bands_alpha_0_0p2_0p4_"
-             "0p6_0p8_no_steadiness_condition_strict_row_the_same_within_1p5cm_at_the_final_bands_strictly_sequential_no_put_back"),
+             "the_table_the_object_may_rest_on_it_its_position_and_rotation_errors_from_the_goal_both_within_the_rows_"
+             "stage_of_the_goal_ruler_at_b3s_airborne_palm_and_pad_bands_alpha_0_to_8_ninths_no_steadiness_condition_"
+             "strict_row_the_same_at_the_rulers_last_stage_and_the_final_bands_strictly_sequential_no_put_back"),
     "hold": ("per_row_counters_c_k_of_the_counting_set_from_the_interval_maxima_nan_propagating_validity_per_enabled_"
              "error_and_the_tick_conjunctions_accumulated_in_the_physics_tick_parallel_nested_segments_contact_rows_and_"
              "lift_rows_sequential_cumulative_the_switch_counted_only_in_ladder_a_after_a0_a_completing_"
@@ -81,7 +84,8 @@ LADDER_RULES = {
     "counting": COUNTING_POLICY,
     "event": ("once_per_control_step_in_the_success_termination_after_time_out_overloads_out_of_bounds_failure_step_"
               "freezes_h_c_masks_windows_pays_0_snapshot_fresh_interval_the_deepest_counting_row_at_12_confirms_then_its_"
-              "anchor_a0_the_depth_rows_its_interval_meets_the_switch_b0_and_the_b_rows_by_geometry_unpaid_counts_up_to_"
+              "anchor_a0_the_depth_rows_its_interval_meets_the_switch_b0_and_the_b_rows_by_geometry_b10_the_lift_rows_"
+              "before_12_whose_stage_the_objects_errors_at_the_boundary_meet_unpaid_counts_up_to_"
               "it_restart_deeper_rows_keep_theirs_the_lift_rows_and_12_on_the_step_start_windows_one_per_step_a_rows_"
               "run_restarts_on_entering_it_a_time_out_step_pays_a_completed_confirmation"),
     "milestone": ("15_per_unit_every_row_a_hold_completion_confirms_from_h_plus_1_its_flat_units_table_rows_0p5_the_"
@@ -97,7 +101,8 @@ LADDER_RULES = {
     "clocks": "the_success_hold_restarts_on_entering_row_11_only_whole_episode_best_records_kept",
     "switch": ("no_shaping_settlement_the_best_so_far_gates_read_the_new_row_in_the_same_steps_reward_phase_the_"
                "guidance_window_the_step_start_row_the_switch_installs_ladder_bs_quantities_unpaid"),
-    "episode": "15s_ends_at_the_strict_row_time_out_overloads_out_of_bounds_time_out_minus_5_every_raw_horizon_bit",
+    "episode": ("15s_for_the_first_goal_3s_for_each_later_one_ends_at_the_strict_row_for_the_last_goal_time_out_overloads_out_"
+                "of_bounds_time_out_minus_5_every_raw_horizon_bit"),
     "critic": ("h_over_K_d_over_K_c_d_over_12_d_the_deepest_hold_row_this_interval_met_target_row_min_d_plus_1_K_stage_"
                "progress_palm_position_rotation_where_palm_gated_pad_gate_pad_way_angle_d_star_where_depth_gated_raw_"
                "the_d_star_closeness_the_object_clearance_the_switch_flag_h_ge_a10_actor_reads_no_row_counts_of_rows_"
@@ -206,15 +211,22 @@ LADDER_RULES = {
 # episode_guidance_while_held_first_C_certificate_7p5_restore_at_row_11_twoladder_20261130e".)
 # The surface centroid (the user 12-25): z_obj is the height of the centroid of the object's surface, not of the recorded
 # origin of its mesh; the actor reads the height of the origin of the object pose it is given.
-LIFT_REVISION = ("lift_v5_no_C_lift_starts_at_b10s_confirmation_T_base_plus_H_25_to_35cm_from_the_start_rise_T_minus_"
-                 "z_b10_of_the_surface_centroid_actor_T_minus_its_measured_policy_frame_origin_height_b3_airborne_lift_rows_11_to_11p8_palm_5p0_to_"
-                 "2p6cm_30_to_14deg_pads_3p0_to_2p2cm_50_to_30deg_height_5p0_to_2p2cm_hand_off_table_no_contact_"
-                 "condition_no_steadiness_condition_sequential_row_12_1p5cm_final_bands_each_lift_row_12_"
+# (Until 12-27: LIFT_REVISION = "lift_v5_..._surface_centroid_20261225".)
+# The goal pose (the user 12-27): the lift brings the object to a goal pose - position and orientation - in place of a height;
+# every height condition of the lift is the object's position and rotation errors from that pose (state/goal_distance.py),
+# the actor reads what is left to it (mdp/object_goal.py). One ruler for every episode: ten stages from 29.6 cm / 134.8 deg to
+# 2 cm / 10 deg (tolerances.GOAL_*, ladder.goal_band), those the object's pose meets at B10's confirmation passed with it.
+LIFT_REVISION = ("lift_v8_no_C_lift_starts_at_b10s_confirmation_goal_poses_of_the_object_the_first_known_from_the_start_"
+                 "ten_stages_of_one_ruler_position_error_29p6_to_2cm_and_rotation_error_134p8_to_10deg_b10s_confirmation_"
+                 "passes_the_stages_before_12_met_there_unpaid_b3_airborne_lift_rows_11_to_11p8_palm_5p0_to_"
+                 "2p3cm_30_to_12deg_pads_3p0_to_2p1cm_50_to_28deg_hand_off_table_no_contact_"
+                 "condition_no_steadiness_condition_sequential_row_12_final_bands_each_lift_row_12_"
                  "qualifying_intervals_cumulative_total_over_12_per_interval_row_12_100_no_load_record_no_table_"
-                 "unloading_no_drop_ending_no_put_back_set_down_releases_the_slip_reference_height_best_so_far_15_per_"
-                 "full_rise_from_b10_while_held_with_its_funded_claw_back_at_a_2p5cm_regress_only_no_support_rule_in_"
+                 "unloading_no_drop_ending_no_put_back_set_down_releases_the_slip_reference_the_two_goal_errors_best_so_far_"
+                 "each_on_its_own_75_per_m_and_8_per_rad_from_b10_while_held_with_their_funded_claw_backs_at_a_2p5cm_or_"
+                 "12p5deg_regress_only_no_support_rule_in_"
                  "the_lift_phase_a_centre_5mm_below_the_top_ends_the_episode_guidance_while_held_no_certificate_no_"
-                 "restore_at_a_lift_row_no_steadiness_surface_centroid_20261225")
+                 "restore_at_a_lift_row_20261227")
 # Plan C 5.4 (the user 11-25: "先照抄"): B3's K side_aware_v1 at rows 11 / 12, l 2 cm (the user 11-25: B3's 1 cm is
 # within the noise), live to the episode's end - no lock at C (the user 11-25, b2: small in-air adjustments are fine,
 # only large ones are to be avoided).
@@ -222,12 +234,12 @@ LIFT_CONTACT_GUIDANCE = "b3_K_side_aware_v1_rows_11_12_l_2cm_live_every_control_
 # The lift rows' per-tick qualification (lift.LiftState.update; the user 12-11): a control interval qualifies where
 # every one of its physics ticks does.
 LIFT_HOLD_TICK = ("every_physics_tick_of_the_control_interval_from_the_tick_after_b10s_confirmation_no_contact_"
-                  "condition_table_support_allowed_hand_side_off_the_table_le_the_5n_allowance_the_surface_centroid_"
-                  "within_the_rows_height_tolerance_of_its_target_the_grasp_at_the_rows_palm_and_pad_bands_lift_rows_"
-                  "airborne_alpha_bands_row_12_final_bands_no_steadiness_condition")
-# The lift's start (lift.LiftState.start_lift; until 12-02 C0 -> C -> P, removed by the user).
-LIFT_START = ("the_control_boundary_confirming_b10_h_reaches_the_final_hold_row_from_below_no_failure_stores_the_rise_"
-              "T_minus_z_obj_of_the_surface_centroid_and_the_tilt_reference_kept_for_the_episode")
+                  "condition_table_support_allowed_hand_side_off_the_table_le_the_5n_allowance_the_objects_position_and_"
+                  "rotation_errors_from_the_goal_both_within_the_rows_tolerances_the_grasp_at_the_rows_palm_and_pad_"
+                  "bands_lift_rows_airborne_alpha_bands_row_12_final_bands_no_steadiness_condition")
+# The lift's start (lift.LiftState.start_lift, start_goal; until 12-02 C0 -> C -> P, removed by the user).
+LIFT_START = ("the_control_boundary_confirming_b10_h_reaches_the_final_hold_row_or_a_lift_row_above_it_from_below_no_"
+              "failure_stores_the_tilt_reference_and_the_objects_position_and_rotation_errors_from_the_goal")
 
 
 def validate_radial_position_delta(value) -> None:
@@ -323,10 +335,7 @@ def build_model_input_contract(runner) -> Built:
                                            "quantitys_current_value_then_per_quantity_B_0_pending_then_the_scalar_"
                                            "quantities_set_bits_one_per_finger_family_then_the_seated_exposures_"
                                            "x_f_x_p_0_nonfinite_raw_unnormalized")},
-        "lift_command": ("T_minus_the_height_of_the_objects_surface_centroid_over_0p3m_T_the_robot_base_plus_H_"
-                         "fixed_for_the_episode_the_actor_the_origin_of_its_measured_policy_frame_pose_centroid_plus_"
-                         "origin_error_the_critic_copy_the_simulated_centroid_one_column_"
-                         "running_mean_std_normalized_actor_and_both_critic_copies"),
+        OBJECT_GOAL_KEY: object_goal_contract(),
         "lift_context": LIFT_CONTEXT_ENCODING,
         "hand_joint_reading": ("critic_only_measured_hand_joint_rad_unclamped_the_hand_object_forward_kinematics_input_"
                                "running_mean_std_normalized"),
@@ -337,6 +346,10 @@ def build_model_input_contract(runner) -> Built:
         "hand_object_geometry_true": ("critic_only_hand_object_token_snapshot_of_the_simulated_state_read_by_the_"
                                       "critics_own_hand_object_attention"),
     }
+    if _reads_fingertip_error(runner.task_env):
+        encodings[FINGERTIP_ERROR_KEY] = fingertip_error_contract()
+    if _reads_target_hand_geometry(runner.task_env):
+        encodings[TARGET_HAND_GEOMETRY_KEY] = target_hand_geometry_contract()
     return Built(
         {"encodings": encodings},
         {"encodings": "env.observations; task.mdp.observations"},
@@ -418,20 +431,25 @@ def validate_kestrel_training_configuration(train_cfg, task_env):
         raise ValueError("Kestrel requires target_pose_cost_rate=0")
     if "obs_groups" in train_cfg:
         feedforward = ["feedforward_command"] if hand_feedforward_contract(state) is not None else []
-        actor = ["policy"] + feedforward + ["lift_command", "object_shape", "hand_object_geometry"]
+        # The fingertips' errors to the target grasp where the environment has the group (env.fingertip_error).
+        fingertips = [FINGERTIP_ERROR_KEY] if _reads_fingertip_error(task_env) else []
+        # The target grasp's hand at the object's surface, for both roles' surface tokens (env.target_hand_geometry).
+        target_hand = [TARGET_HAND_GEOMETRY_KEY] if _reads_target_hand_geometry(task_env) else []
+        actor = (["policy"] + feedforward + ["object_goal", "object_shape"] + fingertips + target_hand
+                 + ["hand_object_geometry"])
         # The critic reads the simulated-state copies of the actor's measured groups, the sensing draws, the
         # randomized physics and the object's velocity (core/rl/runner_cfg.configure_true_state_critic), and the actor's sensing-dependent
         # columns of the measured groups as the actor reads them (configure_measured_critic); the frozen object shape
         # and, through its own attention readout, the hand-object snapshot of the simulated state (never the actor's
         # measured snapshot). The reference progress is the critic's alone (goal_progress, simulated; 12-08).
         critic = (["policy_true"] + feedforward
-                  + ["goal_progress", "lift_command_true", "grasp_critic_context", "contact_stage_context",
+                  + ["goal_progress", "object_goal_true", "grasp_critic_context", "contact_stage_context",
                      "ladder_context",
                      "contact_memory_context", "fall_clawback_context", "best_progress_gap", "lift_context",
                      "final_band_pose_progress",
-                     "final_band_hand_progress", "object_shape", "policy", "lift_command",
-                     "hand_joint_reading", "sensor_context", "physics_context", "object_velocity",
-                     "hand_object_geometry_true"])
+                     "final_band_hand_progress", "object_shape", "policy", "object_goal",
+                     "hand_joint_reading", "sensor_context", "physics_context", "object_velocity"]
+                  + target_hand + ["hand_object_geometry_true"])
         block = [POLICY_BLOCK_GROUP] if train_cfg.get("sapg") is not None else []
         # The D2 actor also reads its split head's state (outside its trunk; core/rl/model/d2.py).
         from ..core.checkpoint.shared_contract import D2_ACTOR_CLASS
@@ -439,6 +457,14 @@ def validate_kestrel_training_configuration(train_cfg, task_env):
         split = [SPLIT_GROUP] if train_cfg.get("actor", {}).get("class_name") == D2_ACTOR_CLASS else []
         if train_cfg["obs_groups"] != {"actor": actor + split + block, "critic": critic + block}:
             raise ValueError("Kestrel observation groups differ from A")
+
+
+def _reads_fingertip_error(task_env) -> bool:
+    return task_env.cfg.observations.fingertip_error is not None
+
+
+def _reads_target_hand_geometry(task_env) -> bool:
+    return task_env.cfg.observations.target_hand_geometry is not None
 
 
 def _layout_of(runner):
@@ -525,43 +551,42 @@ def build_stage_contract(runner):
         # The lift (lift.py; 11-10 / N8 11-11 / 11-22 / the ladder 11-25; no C since 12-02): B10's confirmation starts
         # it, the lift rows' cumulative counts (12-11); no handover to a Grasp stage.
         "lift": {"revision": LIFT_REVISION,
-                 "reference": ("the target T of the object's surface centroid = the robot base's height + H, H ~ U(range), bound at "
-                               "every start and fixed for the episode, world z; B10's confirmation stores T - z_obj(B10) "
-                               "(the height record's normaliser). The actor reads (T - the origin height of its measured object "
-                               "pose, the centroid with the episode's origin error) / full rise, the critic's copy the "
-                               "simulated centroid's. Diagnostic: z_grasp = max(z_ref, z_legal), link8's reference-grasp "
+                 "reference": ("the goal pose of the object, drawn at a native start in the robot base's frame and again where "
+                               "the object has reached it; B10's confirmation and every later goal's start store the object's "
+                               "position and rotation errors from it (the "
+                               "critic's). Diagnostic: z_grasp = max(z_ref, z_legal), link8's reference-grasp "
                                "height, and rise = link8 - z_grasp"),
-                 "command": {"actor": "T_minus_the_estimators_policy_frame_origin_height_over_the_full_rise",
-                             "critic_true_copy": (
-                                 "T_minus_the_simulated_surface_centroid_height_over_the_full_rise"),
-                             "full_rise_m": LIFT_FULL_RISE_M},
+                 "goal": goal_pose_contract(),
+                 "next_goals": next_goal_contract(),
+                 "goal_errors": {"position": "the_way_of_the_centroid_of_the_objects_surface_to_its_place_at_the_goal_m",
+                                 "rotation": "the_angle_of_the_turn_left_0_to_pi_rad", "pose": "simulated",
+                                 "critic_unit_m": GOAL_UNIT_M},
                  "grasp_height": arm_grasp_height_parameters(),
-                 "height_rule": ("row_12_hold_abs(z_surface_centroid - T) <= band_every_tick; "
-                                 "rise = link8_height - z_grasp_diagnostic"),
+                 "goal_rule": ("row_12_hold_position_and_rotation_errors <= the_last_stages_tolerances_every_tick; "
+                               "rise = link8_height - z_grasp_diagnostic"),
                  "end_effector": {"body": FR3_FLANGE_BODY_NAME, "height_over": FR3_BASE_BODY_NAME,
                                   "rules": "simulated", "actor": "delayed_proprioception"},
                  "final_stage_tick": FINAL_STAGE_TICK,
-                 "target_height_above_base_range_m": list(LIFT_TARGET_HEIGHT_RANGE_M),
                  "final_strict_tick": FINAL_STRICT_TICK,
-                 "bands": ("rows_below_11_no_height_condition_each_lift_row_its_qualification_at_its_height_tolerance_"
-                           "and_airborne_palm_and_pad_bands_row_12_within_1p5cm_at_the_final_bands"),
-                 "height_tolerances_m": [row.window_height_m for row in _layout_of(runner).rows
-                                         if row.kind in ("lift", "strict")],
+                 "bands": ("rows_below_11_no_goal_condition_each_lift_row_its_qualification_at_its_stage_of_the_goal_"
+                           "ruler_and_airborne_palm_and_pad_bands_row_12_at_the_last_stage_and_the_final_bands"),
+                 "goal_ruler": {"rule": "final_times_reference_over_final_to_the_1_minus_k_over_10_stages_1_to_10",
+                                "reference_m_rad": [GOAL_REFERENCE_POSITION_M, COURSE_REFERENCE_ROTATION_RAD],
+                                "tolerances_m_rad": _layout_of(runner).record()["goal_ruler"],
+                                "at_b10s_confirmation": ("the_consecutive_rows_from_11_to_11p8_met_by_the_objects_errors_"
+                                                         "there_pass_with_it_unpaid_never_12")},
                  "lift_rows": {"names": list(LIFT_ROW_NAMES), "alphas": list(LIFT_ROW_ALPHAS),
-                               "airborne_loose": [AIRBORNE_LOOSE_POSITION_M, AIRBORNE_LOOSE_ROTATION_RAD,
-                                                  AIRBORNE_LOOSE_HEIGHT_M],
+                               "airborne_loose": [AIRBORNE_LOOSE_POSITION_M, AIRBORNE_LOOSE_ROTATION_RAD],
                                "airborne_loose_pads": [AIRBORNE_LOOSE_PAD_WAY_M, AIRBORNE_LOOSE_PAD_ANGLE_RAD],
                                "rule": "limit_final_plus_1_minus_alpha_times_loose_minus_final_palm_and_pads",
                                "payment": "15_each_over_its_12_qualifying_intervals_cumulative",
                                "strict_total": STRICT_ROW_TOTAL},
-                 "rise": "every_native_episode_draws_the_height_uniformly_once_a_restore_keeps_the_stored",
-                 "episode": "ends_at_band_12",
+                 "episode": "ends_at_band_12_for_the_last_goal",
                  "start": LIFT_START,
                  "reference_table_digest": reference_table_digest(cfg.events.reset_scene.params["target_set_path"]),
                  "off_table": {"object_table_normal_magnitude_le_n": state.object_table_contact_force_n,
                                "hand_table": "the_lift_qualification_needs_the_hand_side_off_the_table_le_the_allowance"},
                  "tick": LIFT_HOLD_TICK,
-                 "height_band_m": LIFT_HEIGHT_BAND_M,
                  "carry": "object_off_the_table_and_physical_S2_any_fingers_through_the_carry_window_every_stage",
                  "lift_off": "the_episodes_first_carry_latched_gates_the_pool_only",
                  "carry_window_s": LIFT_CARRY_WINDOW_S,
@@ -571,10 +596,10 @@ def build_stage_contract(runner):
                  "table_unloading": "none_since_20261128",
                  "window_support": ("no_support_rule_the_object_may_rest_on_the_table_in_every_lift_row_a_centre_5mm_below_"
                                     "the_top_ends_the_episode"),
-                 "height": ("best_so_far_15_per_unit_of_abs_z_surface_centroid_minus_T_over_dH_paid_above_its_b10_origin_"
-                            "rows_11_to_12_from_b10s_confirmation_its_first_value_unpaid_frozen_while_not_held_armed_by_paid_"
-                            "progress_cleared_at_a_2p5cm_regress_one_lump_of_its_funded_"
-                            "level_above_the_value_unpaid_advances_never_charged"),
+                 "goal_progress": ("best_so_far_75_per_m_of_the_position_error_and_8_per_rad_of_the_rotation_error_each_on_"
+                                   "its_own_paid_above_its_origin_rows_11_to_12_from_b10s_confirmation_its_first_value_"
+                                   "unpaid_frozen_while_not_held_armed_by_paid_progress_cleared_at_a_2p5cm_or_12p5deg_"
+                                   "regress_one_lump_of_its_funded_level_above_the_value_unpaid_advances_never_charged"),
                  "drop": "none_no_drop_ending_a_broken_hold_keeps_its_rows_count",
                  "set_down": {"rule": ("at_a_lift_row_running_the_object_table_reaction_above_the_contact_threshold_"
                                        "and_every_hand_bodys_object_force_le_the_limit_on_every_tick_of_the_window_"
@@ -584,7 +609,7 @@ def build_stage_contract(runner):
                               "endings": "out_of_bounds_overloads_time_out_only"},
                  "table_return": "none_the_table_stays_usable_for_re_adjustment_PLAN_D_addendum_B_1",
                  "pool": "no_frame_from_b10s_confirmation_or_the_first_lift_off_on",
-                 "restore": ("below_b10s_confirmation_the_lift_state_cleared_the_height_record_pending_the_stored_H_"
+                 "restore": ("below_b10s_confirmation_the_lift_state_cleared_the_goal_record_pending_the_stored_goal_"
                              "kept"),
                  "contact_guidance": LIFT_CONTACT_GUIDANCE},
         "ladder": {**LADDER_RULES, "layout": _layout_of(runner).record(),

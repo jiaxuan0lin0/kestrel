@@ -309,7 +309,7 @@ def test_the_direct_path_hands_the_lstms_input_to_the_head_beside_its_output():
                                critic._features(obs), rtol=0, atol=0)
     fused = critic._fused_features
     seen = []
-    critic._fused_features = lambda rows: seen.append(fused(rows).requires_grad_()) or seen[-1]
+    critic._fused_features = lambda rows, *target: seen.append(fused(rows).requires_grad_()) or seen[-1]
     with torch.no_grad():
         critic.lstm.weight_ih_l0.zero_()
     critic(padded, masks=masks, hidden_state=state).sum().backward()

@@ -20,10 +20,11 @@ if TYPE_CHECKING:
 
 
 def success(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """The ladder's final success (ladder.py): the strict row ("12") confirmed on this step - 12 qualifying control
-    intervals counted over the episode, each with the final grasp held, the hand off the table and the object's surface
-    centroid within 1.5 cm of the episode's height target T (lift.py). The episode goes on through every intermediate row; only
-    the strict row (or a time-out or failure) ends it.
+    """The last goal of the episode reached (ladder.py): the strict row ("12") confirmed on this step - 12 qualifying control
+    intervals counted since the goal was given, each with the final grasp held, the hand off the table and the object within
+    row 12's tolerances of its goal pose (lift.py). The episode goes on through every intermediate row and through every
+    earlier goal reached (next_goal.py); only the last one (or a time-out or failure) ends it. What the statistics call the
+    episode's success is its first goal (ladder.LadderState.ended_final).
 
     This term, the last termination (KestrelTerminationsCfg: after the time-out, both overloads, the
     out-of-bounds term and the solver fault), forms the control boundary's ladder event once per step
@@ -40,8 +41,8 @@ def success(env: ManagerBasedRLEnv) -> torch.Tensor:
 
 
 def episode_time_out(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """IsaacLab's time-out at the environment's horizon: every episode 15 s (user 11-25: "15s应该是完全可以完成的"; until
-    11-25 stage 0's 10 s)."""
+    """IsaacLab's time-out at the end of the environment's clock: 15 s from the start (user 11-25: "15s应该是完全可以完成的"),
+    and next_goal.NEXT_GOAL_TIME_S from each later goal, which sets the clock."""
     return env.episode_length_buf >= env.max_episode_length
 
 

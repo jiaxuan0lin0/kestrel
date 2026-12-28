@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from manipulation.tasks.kestrel.core.rl.split_head import SplitHeadConfig
+from manipulation.tasks.kestrel.task.env_cfg import KestrelEnvCfg
 from manipulation.tasks.kestrel.task.runner_cfg import KestrelRunnerCfg
 from manipulation.tasks.kestrel.task.state.task_state import KestrelTaskStateCfg
 
@@ -15,10 +16,18 @@ def test_the_square_decays_are_on():
     assert agent["actor_lstm_weight_decay"] == agent["critic_lstm_weight_decay"] == 0.0
 
 
-def test_only_the_split_head_has_layer_norms():
+def test_both_networks_are_the_entity_tokens_with_a_fused_memory_each():
+    agent, env = KestrelRunnerCfg().to_dict(), KestrelEnvCfg()
+    assert (agent["entity_token_layers"], agent["entity_token_width"], agent["entity_token_memory"]) == (4, 256, "each")
+    assert agent["entity_memory_fusion"] and agent["entity_surface_tokens"] and agent["micro_batches"] == 4
+    # What the tokens read of the environment.
+    assert env.fingertip_error and env.target_hand_geometry
+
+
+def test_the_heads_are_gated_and_the_split_head_has_layer_norms():
     agent = KestrelRunnerCfg().to_dict()
-    assert (agent["actor_mlp_head"], agent["critic_mlp_head"]) == ("plain", "plain")
-    assert (agent["actor_readout_gain"], agent["critic_readout_gain"]) == (1.0, 1.0)
+    assert (agent["actor_mlp_head"], agent["critic_mlp_head"]) == ("gated", "gated")
+    assert (agent["actor_readout_gain"], agent["critic_readout_gain"]) == (0.08, 0.08)
     split = SplitHeadConfig(**agent["actor"]["split_head"])
     assert split.layer_norm and split.square_decay == 0.04
 

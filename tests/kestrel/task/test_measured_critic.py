@@ -31,23 +31,23 @@ def _measured(policy):
 def test_the_critic_reads_the_actors_measured_inputs_bit_for_bit():
     """At several steps whose actor reading differs from the simulated state (noise, delay, held frames): the critic's
     measured block before normalization is the actor's policy group without its target condition and its executed arm
-    velocity, and the lift command as the actor reads it (anchored on its measured object height), bit for bit; the
+    velocity, and the goal columns as the actor reads them (from its measured object pose), bit for bit; the
     target condition and the executed arm velocity enter once, through policy_true. The measured policy columns follow
-    policy_true's and pass the critic's running normalizer with their own statistics; the measured lift command follows
-    lift_command_true and passes it as a plain column like it, the hand joint reading too."""
+    policy_true's and pass the critic's running normalizer with their own statistics, the hand joint reading too as plain
+    columns; the measured goal columns enter raw like object_goal_true."""
     cfg = KestrelRunnerCfg()
     # The runner inserts the held feed-forward command after the policy group
     # (apply_hand_feedforward_observation_groups).
     groups = cfg.obs_groups["critic"][:1] + ["feedforward_command"] + cfg.obs_groups["critic"][1:]
     assert groups[groups.index("final_band_hand_progress") + 1:] == ["object_shape", "policy",
-                                                                   "lift_command",
+                                                                   "object_goal",
                                                                    "hand_joint_reading", "sensor_context",
                                                                    "physics_context", "object_velocity",
                                                                    "hand_object_geometry_true",
                                                                    "policy_block"]
     widths = {"policy": POLICY_WIDTH, "policy_true": POLICY_WIDTH, "goal_progress": 2, "feedforward_command": 22,
               "grasp_critic_context": 3,
-              "lift_context": 10, "lift_command": 1, "lift_command_true": 1, "sensor_context": SENSOR_CONTEXT_DIM,
+              "lift_context": 10, "object_goal": 18, "object_goal_true": 18, "sensor_context": SENSOR_CONTEXT_DIM,
               "ladder_context": 20, "contact_stage_context": 1, "best_progress_gap": 50,
               "physics_context": PHYSICS_CONTEXT_DIM, "object_velocity": 6, "object_shape": 30, "hand_joint_reading": 22, "policy_block": 1}
     generator = torch.Generator().manual_seed(11)
@@ -60,7 +60,7 @@ def test_the_critic_reads_the_actors_measured_inputs_bit_for_bit():
         obs["policy"] = obs["policy_true"] + 0.01 * torch.randn(N, POLICY_WIDTH, generator=generator)
         obs["policy"][:, OBJECT_INDEX_COLUMN:FINAL_TARGET_END] = obs["policy_true"][:, OBJECT_INDEX_COLUMN:FINAL_TARGET_END]
         obs["policy"][:, COMMAND_START:COMMAND_END] = obs["policy_true"][:, COMMAND_START:COMMAND_END]
-        obs["lift_command"] = obs["lift_command_true"] + 0.003
+        obs["object_goal"] = obs["object_goal_true"] + 0.003
         return TensorDict(obs, [N])
 
     obs = step_observation()
@@ -76,7 +76,8 @@ def test_the_critic_reads_the_actors_measured_inputs_bit_for_bit():
     assert critic.group_columns["policy"] == (true_width, true_width + measured)
     plain = [block for block in critic.fused_blocks if block.normalization == "plain"]
     assert plain[0].start == true_width + measured and plain[-1].end == critic.normalized_non_point_dim
-    assert {block.group: block.ranges for block in plain}["lift_command"] == ((0, 1),)
+    raw = {block.group: block.ranges for block in critic.fused_blocks if block.normalization == "raw"}
+    assert raw["object_goal"] == raw["object_goal_true"] == ((0, 18),)
     for _ in range(3):
         non_point = critic._compact_observations(obs)
         start, end = critic.group_columns["policy"]
@@ -94,8 +95,9 @@ def test_the_critic_reads_the_actors_measured_inputs_bit_for_bit():
                                    / (normalizer._std[:, start:end] + normalizer.eps), rtol=0, atol=0)
         true = _measured(obs["policy_true"])
         assert not torch.equal(non_point[:, start:end], true)
-        start, end = critic.group_columns["lift_command"]
-        assert end - start == 1 and torch.equal(non_point[:, start:end], obs["lift_command"])
+        start, end = critic.group_columns["object_goal"]
+        assert end - start == 18 and torch.equal(non_point[:, start:end], obs["object_goal"])
+        assert torch.equal(fused[:, start:end], obs["object_goal"])
         # The unclamped hand joint reading of the actor's hand-object geometry enters whole, raw.
         start, end = critic.group_columns["hand_joint_reading"]
         assert end - start == 22 and torch.equal(non_point[:, start:end], obs["hand_joint_reading"])

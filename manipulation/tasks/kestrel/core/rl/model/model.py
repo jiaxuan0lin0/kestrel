@@ -66,7 +66,8 @@ class FusedBlock(NamedTuple):
     ranges of the group's own columns; None: the policy-role group's whole tensor, its object index dropped by the
     compaction, or the attention's outputs) and how they enter - ``policy`` (the policy-role group's goal-error-aware
     segment), ``selection`` (a normalized selection's own segment), ``plain`` (the running normalizer's general
-    statistics), ``raw`` (the unnormalized tail) or ``attention`` (the attention readout's outputs)."""
+    statistics), ``raw`` (the unnormalized tail) or ``attention`` (the attention readout's outputs, or with the entity tokens
+    theirs: entity_tokens.py)."""
 
     group: str
     ranges: tuple | None
@@ -115,6 +116,8 @@ class GoalConditionedPointNetModel(MLPModel):
         normalized_selections: list | tuple = (),
         normalized_columns: dict | None = None,
         hand_object_attention: dict | None = None,
+        entity_tokens: dict | None = None,
+        surface_tokens: dict | None = None,
         head: str = "plain",
         residual_layout: tuple[int, int, int] = RESIDUAL_LAYOUT,
         readout_gain: float = 1.0,
@@ -122,9 +125,9 @@ class GoalConditionedPointNetModel(MLPModel):
         # The MLP head (heads.py; agent.actor_mlp_head / agent.critic_mlp_head write each role's structure): "plain"
         # rsl_rl's MLP, "layernorm" Linear -> LayerNorm -> ELU per hidden layer, "residual" the pre-LN residual head of
         # ``residual_layout`` (heads.RESIDUAL_LAYOUT; another layout only in tests), "resnet" the staged pre-LN residual
-        # stream and "postln" the post-LN residual stream from the recurrent output over hidden_dims (a recurrent
-        # model); the output layer's initial weight times ``readout_gain`` (agent.actor_readout_gain /
-        # agent.critic_readout_gain).
+        # stream and "postln" the post-LN residual stream from the recurrent output over hidden_dims, "gated" gated residual
+        # blocks on the recurrent output (all three: a recurrent model); the output layer's initial weight times
+        # ``readout_gain`` (agent.actor_readout_gain / agent.critic_readout_gain).
         validate_head(head, residual_layout, readout_gain)
         self.head_kind, self.head_hidden_dims = str(head), tuple(int(width) for width in hidden_dims)
         self.readout_gain = float(readout_gain)
@@ -176,6 +179,15 @@ class GoalConditionedPointNetModel(MLPModel):
             raise ValueError("Policy block sizes need a policy block observation group.")
         if not core_groups or core_groups[0] != self.policy_group or len(set(core_groups)) != len(core_groups):
             raise ValueError(f"Model observation groups must start with {self.policy_group} and occur once.")
+        # The surface tokens (surface_tokens.py), which the entity tokens' layers read: from the role's hand-object snapshot and
+        # from the target hand's geometry, a group that is constant over an episode and no fused input. None: no module.
+        self.surface_tokens_config = None if surface_tokens is None else dict(surface_tokens)
+        self.target_geometry_group = None
+        if self.surface_tokens_config is not None:
+            from ...mdp.target_hand_geometry import TARGET_HAND_GEOMETRY_KEY
+
+            self.target_geometry_group = TARGET_HAND_GEOMETRY_KEY
+            core_groups.remove(TARGET_HAND_GEOMETRY_KEY)
         # hand_object_attention.py: the role's hand-object snapshot group (the actor's measured
         # ``hand_object_geometry``, the critic's simulated ``hand_object_geometry_true``) holds a token snapshot that the
         # model's own attention module reads; its fused columns are the module's outputs. None: no module.
@@ -198,6 +210,12 @@ class GoalConditionedPointNetModel(MLPModel):
             self.attention_group = group
             self.attention_dim = int(config["output"])
             self.hand_object_attention_config = config
+        # The entity tokens (entity_tokens.py): a Transformer that reads the other fused inputs and the object's surface (the
+        # attention's keypoints or the surface tokens), in place of the attention's own readout; the group's fused columns are
+        # its outputs - or none, when every token has its own memory and the outputs go to the heads. None: no module.
+        self.entity_tokens_config = None if entity_tokens is None else dict(entity_tokens)
+        if self.entity_tokens_config is not None:
+            self.attention_dim = int(self.entity_tokens_config["output"]) if self.entity_tokens_config["memory"] == "one" else 0
         self.feedforward_command_dim = (
             FEEDFORWARD_COMMAND_DIM if FEEDFORWARD_COMMAND_KEY in core_groups else 0
         )
@@ -275,9 +293,10 @@ class GoalConditionedPointNetModel(MLPModel):
                 continue
             if group == self.attention_group:
                 # The module's outputs take the group's place, the last fused group; its snapshot columns are not fused.
-                blocks.append(FusedBlock(group, None, self.non_point_dim, self.non_point_dim + self.attention_dim,
-                                         "attention"))
-                self.non_point_dim += self.attention_dim
+                if self.attention_dim:
+                    blocks.append(FusedBlock(group, None, self.non_point_dim, self.non_point_dim + self.attention_dim,
+                                             "attention"))
+                    self.non_point_dim += self.attention_dim
                 continue
             plain = {column for start, end in self.normalized_columns.get(group, ()) for column in range(start, end)}
             ranges = _column_ranges([column for start, end in read[group] for column in range(start, end)
@@ -330,7 +349,7 @@ class GoalConditionedPointNetModel(MLPModel):
                 torch.default_generator.manual_seed(int(torch.randint(2 ** 62, ())))
                 self.mlp = build_head(self.head_kind, plain[0].in_features, plain[-1].out_features, hidden_dims,
                                       activation, self.residual_layout,
-                                      stream_dim=getattr(self, "recurrent_hidden_size", None))
+                                      stream_dim=getattr(self, "recurrent_output_dim", None))
                 if self.distribution is not None:
                     self.distribution.init_mlp_weights(self.mlp)
         if self.readout_gain != 1.0:
@@ -401,12 +420,22 @@ class GoalConditionedPointNetModel(MLPModel):
             like = self.mlp[-1].weight                          # the output Linear: every head ends with one
             self.block_embedding = nn.Parameter(
                 torch.randn(self.policy_blocks, self.policy_block_embedding_dim).to(like))
-        # Built last: the other layers draw the same initial weights as without it.
+        # Built last: the other layers draw the same initial weights as without it. The surface tokens have attentions of their own.
         self.hand_object_attention = None
-        if self.hand_object_attention_config is not None:
+        if self.hand_object_attention_config is not None and self.surface_tokens_config is None:
             from .hand_object_attention import HandObjectAttention
 
             self.hand_object_attention = HandObjectAttention(**self.hand_object_attention_config).to(self.mlp[-1].weight)
+        self.entity_tokens = None
+        if self.entity_tokens_config is not None:
+            from .entity_tokens import build_entity_tokens
+
+            self.entity_tokens = build_entity_tokens(self).to(self.mlp[-1].weight)
+        self.surface_tokens = None
+        if self.surface_tokens_config is not None:
+            from .surface_tokens import SurfaceTokens
+
+            self.surface_tokens = SurfaceTokens(**self.surface_tokens_config).to(self.mlp[-1].weight)
 
     def head_contract(self) -> dict:
         """The MLP head's kind, widths and readout gain (heads.py)."""
@@ -531,7 +560,9 @@ class GoalConditionedPointNetModel(MLPModel):
         return self.distribution.sample()
 
     def _fused_groups(self) -> list[str]:
-        return [name for name in self.obs_groups if name not in (self.exploration_scale_group, self.policy_block_group)]
+        """The groups read at every step (not the target hand's geometry, constant over an episode)."""
+        return [name for name in self.obs_groups
+                if name not in (self.exploration_scale_group, self.policy_block_group, self.target_geometry_group)]
 
     def _group_pieces(self, obs: TensorDict) -> list[Tensor]:
         """The raw fused columns' tensors in the fused order (fused_blocks, without the attention's outputs): the
@@ -593,17 +624,27 @@ class GoalConditionedPointNetModel(MLPModel):
             return latent
         return torch.cat((latent, self.block_embedding[self._policy_block_ids(obs)].to(latent)), dim=-1)
 
-    def _fused_features(self, obs: TensorDict) -> Tensor:
-        """The normalized columns and the raw tail groups, one row per observation (then the attention's outputs
-        in the hand-object geometry group's place, the last fused group)."""
+    def _token_geometry(self, obs: TensorDict, target: Tensor | None, group: Tensor | None) -> tuple:
+        """What the entity tokens read of the object's surface: (the attention's keypoint outputs, None), or (None, the surface
+        tokens) from the target hand's geometry ``target`` (each row's, or the rows' ``group``)."""
+        snapshot = obs[self.attention_group]
+        if self.surface_tokens is None:
+            return self.hand_object_attention.keypoint_outputs(snapshot), None
+        return None, self.entity_tokens.surface_chunks(self.surface_tokens, snapshot, target, group)
+
+    def _fused_features(self, obs: TensorDict, target: Tensor | None = None, group: Tensor | None = None) -> Tensor:
+        """The normalized columns and the raw tail groups, one row per observation (then the attention's or the entity
+        tokens' outputs in the hand-object geometry group's place, the last fused group)."""
         observation = self._compact_observations(obs)
         tail = self.unnormalized_tail_dim - self.attention_dim
         if tail:
             latent = torch.cat((self.obs_normalizer(observation[:, :-tail]), observation[:, -tail:]), dim=-1)
         else:
             latent = self.obs_normalizer(observation)
-        if self.hand_object_attention is not None:
-            latent = torch.cat((latent, self.hand_object_attention(obs[self.attention_group])), dim=-1)
+        if self.attention_dim:
+            read = (self.hand_object_attention(obs[self.attention_group]) if self.entity_tokens is None else
+                    self.entity_tokens(latent, *self._token_geometry(obs, target, group)))
+            latent = torch.cat((latent, read), dim=-1)
         expected = self._fused_dim()
         if latent.shape[-1] != expected:
             raise RuntimeError(f"Fused latent must be {expected}-D; got {latent.shape[-1]}.")

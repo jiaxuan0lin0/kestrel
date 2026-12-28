@@ -5,14 +5,17 @@ its flags (accumulated by the physics ticks: ladder.LadderState.accumulate, the 
 verdict and the step's failure and time-out bits; it counts
 the counting set's rows (ladder.counting_set, interval_qualifies: the palm, pad and D* gates, the hand-load, S2 and
 thumb-pad gates, the switch's reachability certificate or F) and the current lift row's cumulative count (the user
-12-11), confirms the deepest completed row (A0 and the switch with their anchors, ladder.anchors) or a lift row whose
-count reached the hold and
+12-11), confirms the deepest completed row (A0, the switch and the final hold with their anchors, ladder.anchors) or a lift
+row whose count reached the hold and
 pays it (ladder.advance_reference: every confirmed row's units, the paid / confirmed masks), the critic's d / c_d,
 counts the hold attempts per row (ladder.hold_attempts), the lift rows' counting log and the payment size, writes the
 step fields, the first payments, the funnel trackers and the end-of-step snapshot (LadderState.record), opens the next
 interval, and where the row changed binds the new row from the row table (regime level, row id, limits, gates and
 guidance flags, recall / K length, contact flags, lift active / strict) and starts the lift where B10 was confirmed
-(lift.LiftState.start_lift: the rise T - z_obj, the tilt reference and the time). ``_memory_coupling_log`` then logs the contact memory's coupling on
+(lift.LiftState.start_lift: the tilt reference and the time; start_goal: the records of the way to the goal). Row 12
+confirmed is an arrival at the episode's goal: the kernel counts it, says whether the next goal is due, and keeps the snapshot
+and the lift rows' counting log at the first one.
+``_memory_coupling_log`` then logs the contact memory's coupling on
 the bound row (task_state._log_memory_coupling: the new row's flag; Codex PLAN_D code review 1 item 4; no potential
 endpoints since the best-so-far shaping, 11-27, best_progress.py). The attempt, payment-size and coupling logs
 count every environment.
@@ -33,8 +36,9 @@ import warp as wp
 
 from manipulation.tasks.kestrel.core.kernels.warp_math import f32
 
-from ..state.centroid_height import centroid_height
+from ..state.goal_distance import goal_errors
 from .ladder import ATTEMPT_FIELDS, COUPLING_FIELDS, INTERVAL_COLUMNS, LIFT_HOLD_FIELDS, REFERENCE_REACH_MARGIN_M
+from .lift_kernel import start_goal
 
 wp.init()
 wp.set_module_options({"fuse_fp": False, "enable_backward": False})
@@ -43,7 +47,7 @@ wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 _ATTEMPT_COLUMNS = ("started", "completed", "broken_other", "broken_contact", "broken_geometry", "censored_time_out",
                     "censored_failure")
 _COUPLING_COLUMNS = ("gains", "losses", "gain_paid_rows", "loss_paid_rows")
-_LIFT_HOLD_COLUMNS = ("intervals", "qualified", "passed", "passed_with_break")
+_LIFT_HOLD_COLUMNS = ("intervals", "qualified", "passed", "passed_with_break", "position_within", "rotation_within")
 if (ATTEMPT_FIELDS, COUPLING_FIELDS, LIFT_HOLD_FIELDS) != (_ATTEMPT_COLUMNS, _COUPLING_COLUMNS, _LIFT_HOLD_COLUMNS):
     raise RuntimeError("ladder_kernel's columns are written for ladder.ATTEMPT_FIELDS, COUPLING_FIELDS and "
                        "LIFT_HOLD_FIELDS.")
@@ -89,6 +93,7 @@ def _ladder_step(
     interval_pads: wp.array(dtype=wp.bool),
     hold_steps: wp.int64,
     interval_hold: wp.array(dtype=wp.bool),
+    interval_goal: wp.array2d(dtype=wp.bool),
     failed_in: wp.array(dtype=wp.bool),
     timeout_in: wp.array(dtype=wp.bool),
     goal: wp.array(dtype=wp.int64),
@@ -135,6 +140,8 @@ def _ladder_step(
     table_node_position: wp.array(dtype=float),
     table_node_rotation: wp.array(dtype=float),
     table_recall_length: wp.array(dtype=float),
+    table_goal_position: wp.array(dtype=float),
+    table_goal_rotation: wp.array(dtype=float),
     h_io: wp.array(dtype=wp.int64),
     c_io: wp.array2d(dtype=wp.int64),
     d_out: wp.array(dtype=wp.int64),
@@ -206,16 +213,19 @@ def _ladder_step(
     lift_holds: wp.array2d(dtype=wp.float64),
     step_final_contiguous: wp.array(dtype=wp.bool),
     ended_final_contiguous: wp.array(dtype=wp.bool),
-    height_target: wp.array(dtype=float),
+    goal_pose: wp.array2d(dtype=float),
     object_pose: wp.array2d(dtype=float),
     object_slot: wp.array(dtype=wp.int32),
     object_centroid: wp.array(dtype=wp.vec3),
     body_pose: wp.array3d(dtype=float),
     palm: int,
     lift_time: wp.array(dtype=float),
-    c_rise: wp.array(dtype=float),
     reference_quat: wp.array2d(dtype=float),
     start_time: wp.array(dtype=float),
+    goal_started: wp.array(dtype=wp.bool),
+    goal_start_error: wp.array2d(dtype=float),
+    hold_ticks: wp.array(dtype=wp.int64),
+    goal_ticks: wp.array2d(dtype=wp.int64),
     reach_row: wp.int64,
     interval_above: wp.array(dtype=wp.bool),
     step_supported: wp.array(dtype=wp.bool),
@@ -224,8 +234,16 @@ def _ladder_step(
     a0_run: wp.array(dtype=wp.int64),
     step_fresh_paid: wp.array(dtype=wp.int64),
     step_h_delta: wp.array(dtype=wp.int64),
+    goals: wp.int64,
+    goals_reached: wp.array(dtype=wp.int64),
+    switch_due: wp.array(dtype=wp.bool),
+    ended_goals: wp.array(dtype=wp.int64),
+    ended_given: wp.array(dtype=wp.int64),
 ):
     n = wp.tid()
+    # The later goals the episode was given before this boundary; the statistics are those of the way to the first one.
+    given = goals_reached[n]
+    first = given == wp.int64(0)
     h = h_io[n]
     failed = failed_in[n]
     timeout = timeout_in[n]
@@ -308,6 +326,17 @@ def _ladder_step(
         held_top = a_anchor
     if deepest == reach_row and b_anchor > held_top:
         held_top = b_anchor
+    # The final hold's, where the lift starts: the consecutive prefix of the lift rows 11 .. 11.8 (never 12) whose goal
+    # tolerances the object's errors at this boundary meet.
+    error = wp.vec2(0.0, 0.0)
+    if held and deepest == final_row:
+        error = goal_errors(object_pose, goal_pose, object_slot, object_centroid, n)
+        near = bool(True)
+        for kk in range(int(lift_row) - 1, int(rows) - 1):
+            if near and error[0] <= table_goal_position[kk] and error[1] <= table_goal_rotation[kk]:
+                held_top = wp.int64(kk + 1)
+            else:
+                near = False
     from_start = held and deepest == a0_row and contact_after
     # B0 passed by a deeper B row: implied, unpaid (ladder.advance_reference).
     implied = held and h < b0_row and deepest > b0_row
@@ -422,7 +451,8 @@ def _ladder_step(
         if (fresh_bits & bit) != wp.int64(0):
             fresh_count = fresh_count + one
             reach_step[n, k] = step
-        ended_reach_step[n, k] = reach_step[n, k]
+        if first:
+            ended_reach_step[n, k] = reach_step[n, k]
     c_d = wp.int64(0)
     if d > confirmed and _counted(d, confirmed, rows, table_segment, table_sequential):
         c_d = c_io[n, int(d) - 1]
@@ -436,17 +466,21 @@ def _ladder_step(
     c_d_out[n] = c_d
     if fresh_count > wp.int64(0):
         wp.atomic_add(delta_counts, int(fresh_count) - 1, unit)
-    # The lift rows' counting log (LadderState.lift_holds) by the step-start row, and the streak: kept on a failure
-    # step and off the lift rows, restarted by a pass.
-    if lift_counted:
+    # The lift rows' counting log (LadderState.lift_holds) by the step-start row, on the way to the first goal, and the
+    # streak: kept on a failure step and off the lift rows, restarted by a pass.
+    if lift_counted and first:
         j = int(h - (lift_row - one))
         wp.atomic_add(lift_holds, j, 0, unit)
+        for column in range(2):
+            if interval_goal[n, column]:
+                wp.atomic_add(lift_holds, j, 4 + column, unit)
         if credit:
             wp.atomic_add(lift_holds, j, 1, unit)
         if lift_pass:
             wp.atomic_add(lift_holds, j, 2, unit)
             if not contiguous:
                 wp.atomic_add(lift_holds, j, 3, unit)
+    if lift_counted:
         if lift_pass:
             streak = wp.int64(0)
         lift_streak[n] = streak
@@ -489,7 +523,16 @@ def _ladder_step(
     h_max[n] = reached
     count = paid_count[n] + fresh_count
     confirmed_bits = (one << passed) - one
-    is_final = passed == rows and delta_paid > wp.int64(0) and (not failed)
+    # An arrival; with goals left and the time not up the next goal is due.
+    arrived = passed == rows and delta_paid > wp.int64(0) and (not failed)
+    last = given + one >= goals
+    reached_goals = given
+    if arrived:
+        reached_goals = given + one
+    goals_reached[n] = reached_goals
+    switch_due[n] = arrived and (not last) and (not timeout)
+    ended_goals[n] = reached_goals
+    ended_given[n] = given
     stored_deepest = deepest
     if failed:
         stored_deepest = wp.int64(0)
@@ -505,26 +548,27 @@ def _ladder_step(
     step_deepest[n] = stored_deepest
     step_failed[n] = failed
     step_timeout[n] = timeout
-    step_final[n] = is_final
-    step_final_contiguous[n] = is_final and contiguous
-    ended_first_paid_finger[n] = finger_first
-    ended_first_paid_s2[n] = s2_first
-    ended_last_s2[n] = possession[n]
-    ended_last_s2_full[n] = memory_s2_run[n] >= memory_hold_ticks
-    ended_target[n] = goal[n]
-    ended_h[n] = reached
-    ended_h0[n] = h0[n]
-    ended_paid[n] = count
-    ended_confirmed_mask[n] = confirmed_bits
-    ended_paid_mask[n] = paid
-    ended_final[n] = is_final
-    ended_final_contiguous[n] = is_final and contiguous
-    ended_failed[n] = failed
-    ended_timeout[n] = timeout
-    ended_source[n] = start_source[n]
-    ended_loaded_seen[n] = seen
-    ended_contact_run_max[n] = run_max
-    ended_geometry_ready[n] = ready
+    step_final[n] = arrived and last
+    step_final_contiguous[n] = arrived and contiguous
+    if first:
+        ended_first_paid_finger[n] = finger_first
+        ended_first_paid_s2[n] = s2_first
+        ended_last_s2[n] = possession[n]
+        ended_last_s2_full[n] = memory_s2_run[n] >= memory_hold_ticks
+        ended_target[n] = goal[n]
+        ended_h[n] = reached
+        ended_h0[n] = h0[n]
+        ended_paid[n] = count
+        ended_confirmed_mask[n] = confirmed_bits
+        ended_paid_mask[n] = paid
+        ended_final[n] = arrived
+        ended_final_contiguous[n] = arrived and contiguous
+        ended_failed[n] = failed
+        ended_timeout[n] = timeout
+        ended_source[n] = start_source[n]
+        ended_loaded_seen[n] = seen
+        ended_contact_run_max[n] = run_max
+        ended_geometry_ready[n] = ready
     # The next interval.
     for column in range(interval_max.shape[1]):
         interval_max[n, column] = -wp.inf
@@ -538,6 +582,7 @@ def _ladder_step(
     # The new row's binding where the row changed (task_state._bind_switched), the clocks, the hand column.
     moved = passed != h
     switched[n] = moved
+    starts = bool(False)
     if moved:
         row_id = passed + one
         if row_id > rows:
@@ -559,15 +604,20 @@ def _ladder_step(
         kept[n] = table_kept[q]
         contact_required[n] = table_contact_required[q]
         completion_contact[n] = table_completion[q] or table_contact_gate[q]
-        # B10's confirmation (a lift row bound from below; a failure step confirms nothing) starts the lift
-        # (lift.LiftState.start_lift): the rise T - z_obj, the palm orientation and the time of this boundary.
+        # B10's confirmation (a lift row or 12 bound from below, the final hold's anchor included; a failure step confirms
+        # nothing) starts the lift, once per episode (lift.LiftState.start_lift): the palm orientation and the time of this
+        # boundary.
         if table_active[q] and not lift_active[n]:
-            c_rise[n] = height_target[n] - centroid_height(object_pose, object_slot, object_centroid, n)
+            starts = True
             for k in range(4):
                 reference_quat[n, k] = body_pose[n, palm, 3 + k]
             start_time[n] = lift_time[n]
         lift_active[n] = table_active[q]
         lift_strict[n] = table_strict[q]
+    # The records of the way to the goal start with the lift (lift.LiftState.start_goal).
+    goal_started[n] = starts
+    if starts:
+        start_goal(n, error, goal_start_error, hold_ticks, interval_hold, goal_ticks, interval_goal)
 
 
 @wp.kernel
@@ -646,8 +696,7 @@ class LadderKernel:
         lift, ladder = t.lift, t.ladder
         floats = (t.episode_course_lambda, t.episode_position_tolerance_m, t.episode_rotation_tolerance_rad,
                   t.episode_node_position_tolerance_m, t.episode_node_rotation_tolerance_rad,
-                  t.episode_recall_length_m, ladder.step_payment, lift.height_target, lift.time_s, lift.c_rise,
-                  lift.start_time_s)
+                  t.episode_recall_length_m, ladder.step_payment, lift.time_s, lift.start_time_s)
         flags = (ladder.interval_clear, ladder.interval_loaded, ladder.interval_loaded_any, ladder.interval_supported,
                  ladder.interval_contact, ladder.interval_pads, ladder.step_supported, ladder.step_new_high,
                  lift.interval_hold, failed, timeout, ladder.step_final_contiguous, ladder.ended_final_contiguous,
@@ -655,10 +704,11 @@ class LadderKernel:
                  ladder.ended_final, ladder.ended_failed, ladder.ended_timeout, ladder.ended_loaded_seen,
                  ladder.ended_geometry_ready, t.episode_palm_gate, t.episode_pad_gate, t.episode_contact_gate,
                  t.episode_shape, t.episode_coupled, t.episode_recall, t.episode_kept, t.episode_contact_required,
-                 t.episode_completion_contact, lift.active, lift.strict, t.contact_memory.qualified,
+                 t.episode_completion_contact, lift.active, lift.strict, lift.goal_started, t.contact_memory.qualified,
                  t.memory_q_previous, t.contact_memory.ever_qualified, t.current_possession, ladder.first_paid_finger,
                  ladder.first_paid_s2, ladder.ended_first_paid_finger, ladder.ended_first_paid_s2,
-                 ladder.ended_last_s2, ladder.ended_last_s2_full, ladder.contact_window, ladder.interval_above)
+                 ladder.ended_last_s2, ladder.ended_last_s2_full, ladder.contact_window, ladder.interval_above,
+                 ladder.switch_due)
         longs = (t.episode_goal_index, t._env.episode_length_buf, ladder.h, ladder.d, ladder.c_d,
                  ladder.confirmed_mask, ladder.paid_mask, ladder.paid_count,
                  ladder.h0, ladder.start_source, ladder.step_delta_paid, ladder.step_deepest,
@@ -666,7 +716,8 @@ class LadderKernel:
                  ladder.ended_paid, ladder.ended_confirmed_mask, ladder.ended_paid_mask,
                  ladder.ended_source, ladder.ended_contact_run_max, t.episode_course_level,
                  t.contact_memory.s2_run, ladder.h_max, ladder.lift_streak, ladder.a0_run,
-                 ladder.step_fresh_paid, ladder.step_h_delta)
+                 ladder.step_fresh_paid, ladder.step_h_delta, lift.hold_ticks, ladder.goals_reached, ladder.ended_goals,
+                 ladder.ended_given)
         K = ladder.K
         table_lift_row = t._ladder_table.lift_row
         body_pose = t._robot.data.body_link_pose_w.torch
@@ -678,7 +729,10 @@ class LadderKernel:
 
         return (all(ok(value, torch.float32) for value in floats) and all(ok(value, torch.bool) for value in flags)
                 and all(ok(value, torch.int64) for value in longs)
-                and ok(lift.reference_quat, torch.float32, 4) and is_pose(t._asset.data.root_link_pose_w.torch, 2)
+                and ok(lift.reference_quat, torch.float32, 4) and ok(lift.goal_pose_w, torch.float32, 7)
+                and ok(lift.goal_start_error, torch.float32, 2) and ok(lift.goal_ticks, torch.int64, 2)
+                and ok(lift.interval_goal, torch.bool, 2)
+                and is_pose(t._asset.data.root_link_pose_w.torch, 2)
                 and is_pose(body_pose, 3)
                 and ok(ladder.c, torch.int64, K)
                 and ok(ladder.reach_step, torch.int64, K) and ok(ladder.ended_reach_step, torch.int64, K)
@@ -700,7 +754,7 @@ class LadderKernel:
         _launch(_ladder_step, self._step, count, (
             ladder.interval_max, ladder.interval_clear, ladder.interval_loaded, ladder.interval_loaded_any,
             ladder.interval_supported, ladder.interval_contact, ladder.interval_pads, ladder.hold_steps,
-            lift.interval_hold, failed, timeout, t.episode_goal_index, t._env.episode_length_buf,
+            lift.interval_hold, lift.interval_goal, failed, timeout, t.episode_goal_index, t._env.episode_length_buf,
             table.K, table.geometric_rows[0] - 1, self._reach_margin, table.lift_row,
             table.strict_from_h, table.contact_rows[0], table.b0_row, table.depth_rows[0], table.depth_rows[-1],
             table.geometric_rows[0], table.geometric_rows[-1], table.final_hold_row,
@@ -711,6 +765,7 @@ class LadderKernel:
             table.shape, table.coupled, table.recall, table.kept, table.completion_contact, table.contact_required,
             table.lift_active, table.lift_strict, table.level, table.position_m, table.rotation_rad,
             table.node_position_m, table.node_rotation_rad, table.recall_length_m,
+            table.window_goal_position_m, table.window_goal_rotation_rad,
             ladder.h, ladder.c, ladder.d, ladder.c_d, ladder.confirmed_mask, ladder.paid_mask, ladder.paid_count,
             ladder.attempts, ladder.delta_counts, ladder.h0, ladder.start_source,
             ladder.step_delta_paid, ladder.step_payment, ladder.step_deepest,
@@ -725,14 +780,15 @@ class LadderKernel:
             t.current_possession, ladder.first_paid_finger, ladder.first_paid_s2, ladder.ended_first_paid_finger,
             ladder.ended_first_paid_s2, ladder.ended_last_s2, ladder.ended_last_s2_full, self.switched,
             ladder.h_max, ladder.lift_streak, ladder.lift_holds, ladder.step_final_contiguous,
-            ladder.ended_final_contiguous, lift.height_target,
-            t._asset.data.root_link_pose_w.torch, t.centroid_height.slot, t.centroid_height.centroid_m,
+            ladder.ended_final_contiguous, lift.goal_pose_w,
+            t._asset.data.root_link_pose_w.torch, t.goal_errors.slot, t.goal_errors.centroid_m,
             t._robot.data.body_link_pose_w.torch, int(t._grasp_palm_body_id),
-            lift.time_s, lift.c_rise, lift.reference_quat, lift.start_time_s,
-            table.reach_row, ladder.interval_above,
+            lift.time_s, lift.reference_quat, lift.start_time_s, lift.goal_started, lift.goal_start_error,
+            lift.hold_ticks, lift.goal_ticks, table.reach_row, ladder.interval_above,
             ladder.step_supported,
             ladder.step_new_high, ladder.contact_window, ladder.a0_run,
-            ladder.step_fresh_paid, ladder.step_h_delta), self.device)
+            ladder.step_fresh_paid, ladder.step_h_delta, ladder.goals, ladder.goals_reached, ladder.switch_due,
+            ladder.ended_goals, ladder.ended_given), self.device)
         return self.switched
 
     def coupling_log(self) -> None:

@@ -363,7 +363,7 @@ class ResetScene(ManagerTermBase):
         slots): the success sampler's update now (one rank) or its distributed queue (DistributedTaskState)."""
         valid = counted.nonzero().flatten()
         slots = slots[valid]
-        success = env.termination_manager.get_term("success")[env_ids][valid]
+        success = self._episode_success(env, env_ids)[valid]
         if self._distributed_state_enabled:
             if slots.numel():
                 self._distributed_target_outcomes.append(
@@ -387,6 +387,11 @@ class ResetScene(ManagerTermBase):
         those episodes out (a mask, no host selection)."""
         return torch.ones_like(env_ids, dtype=torch.bool)
 
+    def _episode_success(self, env: ManagerBasedEnv, env_ids: torch.Tensor) -> torch.Tensor:
+        """Which of these environments' ending episodes the outcome statistics count as a success: those the success
+        termination ended (a stage whose episodes go on after their success names them itself)."""
+        return env.termination_manager.get_term("success")[env_ids]
+
     def _record_block_outcomes(self, env: ManagerBasedEnv, env_ids: torch.Tensor, sapg) -> None:
         """The ending episodes of ``env_ids`` to the SAPG per-block monitor."""
         if not self._update_statistics or not hasattr(env, "reset_buf"):
@@ -395,10 +400,12 @@ class ResetScene(ManagerTermBase):
         valid = (completed & self._target_outcome_ready[env_ids] & (self._episode_target_slot[env_ids] >= 0)
                  & self._monitor_counts(env_ids))
         manager = env.termination_manager
-        success = manager.get_term("success")[env_ids]
-        # Every term at the ending step, for the per-block failure mix (which failures each block's noise produces). The
-        # monitor counts the valid episodes itself (``mask``): no host-side selection per term.
-        terminations = {name: manager.get_term(name)[env_ids] for name in manager.active_terms}
+        success = self._episode_success(env, env_ids)
+        # Every other term at the ending step, for the per-block failure mix (which failures each block's noise produces).
+        # An episode has one outcome: what ended a success afterwards is none of its block's failures. The monitor counts
+        # the valid episodes itself (``mask``): no host-side selection per term.
+        terminations = {name: manager.get_term(name)[env_ids] & ~success for name in manager.active_terms
+                        if name != "success"}
         # Every block's training lanes also reach the sampler: _record_target_outcomes sets their readiness after it
         # reads it.
         sapg.record_outcomes(env_ids, success, terminations, mask=valid)

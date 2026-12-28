@@ -58,12 +58,12 @@ and frozen off the table (the seated depth stays removed; the live depth's level
 (ladder.LadderState.step_supported, geometric on the object's centre since 11-30; layout T's arm has it) - on the
 table-phase gate rows only (``support_rows``). The lift phase
 carries no support rule (the user 11-30: "两组都去掉以后统统去掉！"; a centre more than 5 mm below the top ends the episode:
-out_of_bounds.py) and the lift-row guidance but the height pays only while the object is held (physical S2; the user
-11-30: "可以"). A
+out_of_bounds.py) and the lift-row guidance but the goal's two errors pays only while the object is held (physical S2; the
+user 11-30: "可以"). A
 new episode-high row (ladder.LadderState.step_new_high) resets the B of every
-quantity with ``resets`` - all but the contact hold, A0's pad reach, the live depth and the height - to its best over
-that row's hold
-window - the values of its last hold intervals, kept in a ring (``history``; the height's values while not held are no
+quantity with ``resets`` - all but the contact hold, A0's pad reach, the live depth and the goal's errors - to its best
+over that row's hold
+window - the values of its last hold intervals, kept in a ring (``history``; the goal errors' values while not held are no
 samples, stored NaN), on or off the table, after the step's own payment is settled; the money each reset reopens - the
 rate times |B before - B after| - is logged per term and ended episode (``reset_slack``, ResetSlackLog: LadderReset/).
 The rebase is settled (the user 12-02, "可以"): where it moves a finite record to a worse finite value, the quantity's
@@ -73,18 +73,20 @@ step-start quantities, whose next step starts there), its gate open, the couplin
 back to the old record refunds the charge (until 12-02 the slack was only logged and the walk back was paid again).
 Every resetting quantity keeps a shadow record (``shadow``) updated on the same samples, gates, freezes and installs but
 never rebased, and the term's actual payment (net of the charge) minus the shadow's is ``reset_repaid`` (log only; the
-user 11-29). The lift (the user 11-30, "可以": experiment 2's height guidance,
-51c00153c; the same swap as exp/fr3-liftbsf-20261130, normalised there by d4a30f14e): the best-so-far object height
-error |z_obj - T| / (T - z_obj(B10)) (lift.c_rise, the rise left at B10's confirmation; "这里应该高度归一化"; T = the
-robot base's height + H since 11-30) at HEIGHT_PROGRESS_TOTAL (15 per full lift from the B10 height to T, whatever the
-rise; the value capped at 1, the B10 height), lower better, on the lift rows 11 .. 12 (``from_lift_row``) from the
-boundary that confirms B10 (``lift_started``: lift.LiftState.active, a lift row bound - h at or beyond the final-hold
-row; until 12-02 the first C, lift.LiftState.target_stored), pending until then and wherever its own gate is closed
-(its first open value - at B10's confirmation boundary - becomes B unpaid: the B10 height pays nothing),
+user 11-29). The lift (the user 11-30, "可以": experiment 2's height guidance; the user 12-27, the goal pose: the object's
+errors from it in place of the height's): two best-so-far records, the position error p (75 / m) and the rotation error r (8
+/ rad) of the object from its goal pose (state/goal_distance.py), ladder B's palm rates, the same for every episode (not
+over the errors at the start), each on its own and lower better, on the lift
+rows 11 .. 12 (``from_lift_row``) from the boundary that confirms B10 (``lift_started``: lift.LiftState.active, a lift row
+bound - h at or beyond the final-hold row), pending until then and wherever its own gate is closed
+(its first open value - at B10's confirmation boundary - becomes B unpaid: the start pays nothing, and the value is capped
+there: nothing farther off counts; ``goal_started`` starts both records there and may come again within an episode:
+start_goal_records),
 frozen while the object is not held (physical S2; B and the payment stay, so a set-down - no hand force - keeps the
 record and a re-lift pays only beyond it), never reset (not at a new high, the switch or a lift row's entry; the user:
-"注意最好高度刷新问题") but by its clear (the hold-break claw-back, the user 11-30: armed by a paid new best, the first
-regress of HEIGHT_CLEAR_M (2.5 cm) from the record - the only trigger since 12-11, when the user removed the put-back's
+"注意最好高度刷新问题") but by its own clear (the hold-break claw-back, the user 11-30: armed by a paid new best, the first
+regress of GOAL_CLEAR_M (2.5 cm) or GOAL_CLEAR_RAD (12.5 deg, about the same price) from the record - the only trigger since
+12-11, when the user removed the put-back's
 "any regress" one - returns in one lump what the record paid above the value, B = the value, re-armed by fresh paid progress; never more than it paid since
 B10); a restore installs it pending (a restore starts before B10's confirmation: the pool records no frame from it on).
 Until 12-02 the episode's first C paid a certificate (7.5, its own term; removed with C by the user). Until 11-30
@@ -97,7 +99,7 @@ overload latch) pays nothing.
 
 The guidance window is judged at the step-start row (h before this boundary's confirmations, GATE_START_RULES): the
 boundary that confirms the end row still pays. The live depth and the approach excess are frozen while the object is
-off the table (``frozen_off_table``); the height is frozen while the object is not held.
+off the table (``frozen_off_table``); the goal's errors are frozen while the object is not held.
 
 The finger part (arm 3, 11-27, logs/analysis/seated_depth_20261127/REF_ROW_RULES_v2.md 8.3; in place of the chains'
 and the pads' mean / largest): two families (FAMILIES: the five finger chains' rope values D_f, the five distal pads'
@@ -113,7 +115,7 @@ updates in full.
 
 The critic reads the per-quantity regress behind the best (``gap``: q_t - B_q lower-better, B_q - q_t higher-better,
 >= 0; 0 where B_q is pending or the gate is closed; a frozen quantity's slot shows its current value), B_q, the
-set bits (one per finger family), the reference hand's seated exposures x_f, x_p and the height clear's state
+set bits (one per finger family), the reference hand's seated exposures x_f, x_p and the goal clears' state
 (observations.BestProgressGap, CRITIC_COLUMNS; the current D* and the clearance are the ladder context's). The actor
 reads nothing of it.
 
@@ -155,7 +157,7 @@ from ...core.task_state.tracker import get_task_state, reference_finger_table
 from .contact_memory import BACKGROUND
 from .reference_depth import APPROACH_CONE_RAD, live_depth, live_depth_reference
 from .seated_exposure import FINGERS, exposure_contract, seated_exposure, seated_exposure_reference
-from ..state.centroid_height import centroid_height, centroid_height_reference
+from ..state.goal_distance import goal_errors, goal_errors_reference
 from ..state.table_support import ON_TABLE_CLEARANCE_F32, TABLE_SUPPORT_RULE, object_on_table
 from .reference_guidance import (DISTAL_NODE_COLUMNS, RECALL_LENGTH_M, KernelLaunch, ReferenceRecall,
                                  recall_contract_record)
@@ -213,15 +215,11 @@ def every_arm(a: float, b: float) -> dict:
     """Quantity.rates of a quantity whose phase rates are those of every arm."""
     return {"*": (a, b)}
 
-# The height record's payment for a full lift from the B10 height to T [reward per unit of |z_obj - T| / dH] (the user
-# 11-30: "整段应该给多少，我认为15是一个不错的选择"; experiment 2's 40 / m paid a 10-30 cm lift 4-12; normalised, every lift pays 15;
-# d4a30f14e of exp/fr3-liftbsf-20261130).
-HEIGHT_PROGRESS_TOTAL = 15.0
-# The height clear's regress from the record [m] (the hold-break claw-back, the user 11-30 with Codex round 6: 2.5 cm,
-# about the row-11 window's half band; logs/analysis/two_ladder_20261130/codex6).
-HEIGHT_CLEAR_M = 0.025
-
-
+# The goal clears' regress from the record (the hold-break claw-back, the user 11-30 with Codex round 6: 2.5 cm;
+# logs/analysis/two_ladder_20261130/codex6): of the position error [m] and of the rotation error [rad] (12.5 deg: the same
+# price within 7 % at the two rates).
+GOAL_CLEAR_M = 0.025
+GOAL_CLEAR_RAD = math.radians(12.5)
 
 # The quantities, their rates and gates (the user 11-27 / 11-30; a typical full progress of each is worth about the old
 # term's weight, the whole guidance of an episode about 15 % of the row payments). In this order the kernel evaluates
@@ -294,17 +292,17 @@ QUANTITIES = (
     # pad held; a break clears it), 1 at the boundary that confirms A0; B0 and later keep the contact memory.
     Quantity("contact_hold", False, every_arm(4.0, 8.0), "contact_hold_progress", "guidance_window", False, "1",
              resets=False, two_way=True),
-    # The object's height error |z_obj - T| / dH (two-sided; lift.py's target T, the surface centroid's true height, over
-    # the rise dH = T - z_obj(B10) left at B10's confirmation; d4a30f14e) at HEIGHT_PROGRESS_TOTAL on the lift rows
-    # (phase B) from B10's confirmation, frozen while not held, never reset (experiment 2's height guidance, 51c00153c,
-    # normalised; the module docstring). Its value is capped at 1 - the B10 height -, so nothing below it counts; its clear (the user
-    # 11-30, the hold-break claw-back: "你举高之后突然退步也只在那一步扣分回来"): armed by a paid new best, at the first regress of
-    # HEIGHT_CLEAR_M (in metres: (v - B) dH) from the record (the only trigger since 12-11) - one lump of the rate x (v -
-    # B) (all the record paid
-    # above the value, never more than it paid since B10), B = v, disarmed until fresh paid progress; also unheld or
-    # unsupported, never on a failure step.
-    Quantity("object_height_error", True, every_arm(0.0, HEIGHT_PROGRESS_TOTAL), "height_progress", "from_lift_row",
-             False, "1", resets=False),
+    # The object's position and rotation errors p and r from its goal pose (state/goal_distance.py; the simulated pose) at
+    # ladder B's palm rates on the lift rows (phase B) from B10's confirmation, each on its own: frozen while not held, never
+    # reset (the module docstring). The value is capped at the one at B10's confirmation, so nothing farther off counts; its
+    # clear (the user 11-30, the hold-break claw-back: "你举高之后突然退步也只在那一步扣分回来"): armed by a paid new best, at the
+    # first regress of GOAL_CLEAR_M / GOAL_CLEAR_RAD from the record (the only trigger since 12-11) - one lump of the rate x
+    # (v - B) (all the record paid above the value, never more than it paid since B10), B = v, disarmed until fresh paid
+    # progress; also unheld or unsupported, never on a failure step.
+    Quantity("object_goal_position", True, every_arm(0.0, 75.0), "object_goal_progress", "from_lift_row", False, "m",
+             resets=False),
+    Quantity("object_goal_rotation", True, every_arm(0.0, 8.0), "object_goal_progress", "from_lift_row", False, "rad",
+             resets=False),
     # K's side-aware patch score h in [0, 1] at rows 11 / 12 (reference_guidance.ReferenceKeptScore), worth at most 4.
     Quantity("reference_kept", False, every_arm(4.0, 4.0), "kept_progress", "kept_rows", False, "1"),
 )
@@ -324,7 +322,9 @@ TABLE_REGION_TERM = "table_region_level"
 # The reward terms (KestrelRewardsCfg), each the sum of its quantities' payments (the region level its own; until
 # 12-02 also the lift certificate's, 7.5 once at the first C, removed with C by the user).
 TERMS = tuple(dict.fromkeys(q.term for q in QUANTITIES)) + (TABLE_REGION_TERM,)
-HEIGHT_QUANTITY = QUANTITY_NAMES.index("object_height_error")
+# The goal's two quantities, adjacent: the position error, then the rotation error (goal_errors' order).
+GOAL_QUANTITY = QUANTITY_NAMES.index("object_goal_position")
+GOAL_QUANTITIES = slice(GOAL_QUANTITY, GOAL_QUANTITY + 2)
 _HOLD_QUANTITY = QUANTITY_NAMES.index("contact_hold")
 APPROACH_QUANTITY = QUANTITY_NAMES.index("approach_excess")
 DEPTH_QUANTITY = QUANTITY_NAMES.index("live_depth")
@@ -343,21 +343,22 @@ if (any([q.name for q in QUANTITIES if q.family == family] != list(QUANTITY_NAME
     raise RuntimeError("Each finger family is five per-finger quantities and its worst record, contiguous.")
 # The critic's columns (observations.BestProgressGap): per quantity its gap, then per quantity B (0 pending), then the
 # set bit of each scalar quantity and one per family (its members are set together), then the six exposures x_f, x_p,
-# then the height clear's three columns (until 11-29 also the finger mask's five reference-finger bits; until 12-02 also
+# then the goal clears' three columns each (until 11-29 also the finger mask's five reference-finger bits; until 12-02 also
 # the reachability level's origin).
 SCALAR_QUANTITIES = tuple(q.name for q in QUANTITIES if not q.family)
 CRITIC_COLUMNS = (tuple(f"gap_{name}" for name in QUANTITY_NAMES) + tuple(f"best_{name}" for name in QUANTITY_NAMES)
                   + tuple(f"set_{name}" for name in SCALAR_QUANTITIES)
                   + tuple(f"set_{family}_family" for family in FAMILIES)
                   + tuple(f"exposure_{finger}" for finger in FINGERS) + ("exposure_palm",)
-                  + ("claw_origin_object_height_error", "claw_armed_object_height_error",
-                     "claw_funded_object_height_error")
+                  + tuple(f"claw_{state}_{name}" for name in QUANTITY_NAMES[GOAL_QUANTITIES]
+                          for state in ("origin", "armed", "funded"))
                   + ("frontier_entered",))
 EXPOSURE_COLUMN = CRITIC_COLUMNS.index("exposure_thumb")
-# The height clear's state (the hold-break claw-back, f1b9b3e87 of exp/fr3-liftbsf-20261130): the height's origin (0
+# The goal clears' state (the hold-break claw-back, f1b9b3e87 of exp/fr3-liftbsf-20261130), per goal error: its origin (0
 # pending), its armed bit and its funded level (the paid part of its level, Codex round 2 on f1b9b3e87) - what the reward
 # pays above and what a regress is charged, which B and the gap alone do not tell.
-CLAW_COLUMN = CRITIC_COLUMNS.index("claw_origin_object_height_error")
+CLAW_COLUMN = CRITIC_COLUMNS.index("claw_origin_object_goal_position")
+CLAW_COLUMNS = slice(CLAW_COLUMN, CLAW_COLUMN + 6)
 # The frontier's latch (the user 12-07): the episode entered the final tolerance at the frontier (the finger quantities
 # two-way from then on). "Inside" itself has no column: the final-band context shows the latest tick's.
 ENTERED_COLUMN = CRITIC_COLUMNS.index("frontier_entered")
@@ -365,7 +366,7 @@ ENTERED_COLUMN = CRITIC_COLUMNS.index("frontier_entered")
 # (B0 .. B10; the direction-aware recall); finger_rows the arm's finger rows (ARMS); guidance_window the layout's
 # guidance window, row 0 through its guidance_window_end_row (ladder.py: the final-hold row, the whole table phase, the
 # user 11-28); kept_rows the layout's kept flag (11 ... 12); from_lift_row the lift rows 11 ... 11.8 and 12 (the
-# height error, which also needs the stored T: experiment 2's rule); a0_row the contact row A0 (the pad reach, judged
+# goal's errors, which also need B10's confirmation); a0_row the contact row A0 (the pad reach, judged
 # at the step-start row: the boundary confirming A0 still pays). The phase rates close a gate further (guidance_rows).
 GATE_RULES = ("every_row", "recall_rows", "finger_rows", "guidance_window", "kept_rows", "from_lift_row", "a0_row")
 # The rules judged at the step-start row (h before the boundary's confirmations; the user 11-27: the window's end
@@ -419,6 +420,7 @@ _PAD = wp.constant(PAD_QUANTITY)
 _SET = wp.constant(2 * len(QUANTITIES) + len(SCALAR_QUANTITIES))
 _EXPOSURE = wp.constant(EXPOSURE_COLUMN)
 _CLAW = wp.constant(CLAW_COLUMN)
+_GOAL_SET = wp.constant(CRITIC_COLUMNS.index("set_object_goal_position"))
 _ENTERED = wp.constant(ENTERED_COLUMN)
 _JOINT_RMS = wp.constant(QUANTITY_NAMES.index("joint_error_rms"))
 _JOINT_MAX = wp.constant(QUANTITY_NAMES.index("joint_error_max"))
@@ -428,11 +430,56 @@ _APPROACH = wp.constant(APPROACH_QUANTITY)
 _DEPTH = wp.constant(DEPTH_QUANTITY)
 _THUMB_PAD = wp.constant(THUMB_PAD_QUANTITY)
 _OTHER_PAD = wp.constant(OTHER_PAD_QUANTITY)
-_HEIGHT = wp.constant(HEIGHT_QUANTITY)
+_GOAL = wp.constant(GOAL_QUANTITY)
 _REGION = wp.constant(TERMS.index(TABLE_REGION_TERM))
 _vecq = wp.types.vector(length=len(QUANTITIES), dtype=wp.float32)
 _vect = wp.types.vector(length=len(TERMS), dtype=wp.float32)
 _vec5 = wp.types.vector(length=5, dtype=wp.float32)
+
+
+@wp.func
+def start_goal_records(n: int, best: wp.array2d(dtype=float), shadow: wp.array2d(dtype=float),
+                       goal_origin: wp.array2d(dtype=float), goal_armed: wp.array2d(dtype=wp.bool),
+                       goal_funded: wp.array2d(dtype=float)):
+    """The records of the way to the goal of the environment ``n`` start (lift.LiftState.start_goal): both errors' as after a
+    reset - pending, their next value the cap and unpaid, their clears unarmed, nothing funded."""
+    for j in range(2):
+        best[n, _GOAL + j] = wp.nan
+        shadow[n, _GOAL + j] = wp.nan
+        goal_origin[n, j] = wp.nan
+        goal_armed[n, j] = False
+        goal_funded[n, j] = 0.0
+
+
+@wp.func
+def next_goal_records(n: int, error: wp.vec2, held: wp.bool, best: wp.array2d(dtype=float), shadow: wp.array2d(dtype=float),
+                      gap: wp.array2d(dtype=float), goal_origin: wp.array2d(dtype=float), goal_armed: wp.array2d(dtype=wp.bool),
+                      goal_funded: wp.array2d(dtype=float), critic: wp.array2d(dtype=float)):
+    """start_goal_records between two steps (course/next_goal.py): both errors' records start at once at ``error`` (p [m],
+    r [rad]), their best and their cap, and the critic's columns of them show it: the regress 0 (the value itself while the
+    object is not ``held``, as in a step), the best, its set bit, the origin, unarmed, nothing funded. A value that is not
+    finite leaves its record pending."""
+    start_goal_records(n, best, shadow, goal_origin, goal_armed, goal_funded)
+    for j in range(2):
+        q = _GOAL + j
+        value = float(0.0)
+        initialized = float(0.0)
+        if wp.isfinite(error[j]):
+            value = error[j]
+            initialized = float(1.0)
+            best[n, q] = value
+            shadow[n, q] = value
+            goal_origin[n, j] = value
+        gap[n, q] = 0.0
+        shown = value
+        if held:
+            shown = float(0.0)
+        critic[n, q] = shown
+        critic[n, _Q + q] = value
+        critic[n, _GOAL_SET + j] = initialized
+        critic[n, _CLAW + 3 * j] = value
+        critic[n, _CLAW + 3 * j + 1] = 0.0
+        critic[n, _CLAW + 3 * j + 2] = 0.0
 
 
 @wp.kernel
@@ -452,7 +499,7 @@ def _best_progress_step(
     distal: wp.array(dtype=int), chain_value: wp.array2d(dtype=float), start: wp.array2d(dtype=float),
     joint_rms: wp.array(dtype=float), joint_max: wp.array(dtype=float), clearance: wp.array(dtype=float),
     on_table_limit: float, approach_angle: wp.array(dtype=float), cone: float,
-    reference_height: wp.array(dtype=float), height_target: wp.array(dtype=float), rise: wp.array(dtype=float),
+    reference_height: wp.array(dtype=float), goal_pose: wp.array2d(dtype=float),
     object_pose: wp.array2d(dtype=float), object_slot: wp.array(dtype=wp.int32),
     object_centroid: wp.array(dtype=wp.vec3),
     origins: wp.array2d(dtype=float),
@@ -460,11 +507,13 @@ def _best_progress_step(
     reference_palm_quaternion: wp.array(dtype=wp.quat), exposure_palm: wp.array(dtype=wp.vec3),
     exposure_palm_weights: wp.array(dtype=int), exposure_fingers: wp.array(dtype=wp.vec3),
     exposure_finger_weights: wp.array(dtype=int), slot_grasp: wp.array(dtype=int), per_finger: int,
-    object_distance: wp.array2d(dtype=float), lift_started: wp.array(dtype=wp.bool), held: wp.array(dtype=wp.bool),
+    object_distance: wp.array2d(dtype=float), lift_started: wp.array(dtype=wp.bool),
+    goal_started: wp.array(dtype=wp.bool), held: wp.array(dtype=wp.bool),
     qualified: wp.array(dtype=wp.bool), s2_run: wp.array(dtype=wp.int64),
     inverse_hold_ticks: float, pad_best: wp.array2d(dtype=float),
-    height_armed: wp.array(dtype=wp.bool), height_clear: float, height_origin: wp.array(dtype=float),
-    height_funded: wp.array(dtype=float), a0_run: wp.array(dtype=wp.int64), a0_row: int, a0_hold: wp.int64, inverse_a0_hold: float,
+    goal_armed: wp.array2d(dtype=wp.bool), clear_position: float, clear_rotation: float,
+    goal_origin: wp.array2d(dtype=float), goal_funded: wp.array2d(dtype=float), goal_paid: wp.array2d(dtype=float),
+    a0_run: wp.array(dtype=wp.int64), a0_row: int, a0_hold: wp.int64, inverse_a0_hold: float,
     table_force: wp.array(dtype=float), body_mass: wp.array2d(dtype=float),
     gravity: float, press_allowance: float, kept_value: wp.array(dtype=float),
     kept_active: wp.array(dtype=int), rates: wp.array2d(dtype=float), lower: wp.array(dtype=wp.bool),
@@ -636,19 +685,20 @@ def _best_progress_step(
     # The live depth D = max(0, -h) of the node launch's h (NaN for a non-finite h).
     values[_DEPTH] = live_depth(reference_height[n])
     values[_KEPT] = kept_value[n]
-    # The height error over the episode's rise dH (NaN for dH <= 0 or non-finite: no payment), not above its origin -
-    # the value its record registered at, the B10 value (36d195caf: the paid level above the origin, u = max(0, origin -
-    # v); nothing below the B10 height counts, a fall below it and the climb back pay nothing).
-    # Codex round 7, #4: a non-finite error is NaN (never capped into a finite value) and an install registers the
-    # uncapped value (its own origin).
-    height_error = nan
-    if wp.isfinite(rise[n]) and rise[n] > 0.0:
-        raw_error = wp.abs(height_target[n] - centroid_height(object_pose, object_slot, object_centroid, n)) / rise[n]
-        if wp.isfinite(raw_error):
-            height_error = raw_error
-            if install == 0 and wp.isfinite(height_origin[n]) and raw_error > height_origin[n]:
-                height_error = height_origin[n]
-    values[_HEIGHT] = height_error
+    if install == 0 and goal_started[n]:
+        start_goal_records(n, best, shadow, goal_origin, goal_armed, goal_funded)
+    # The object's errors from its goal once the lift started (NaN before it), each not above its origin - the value its
+    # record registered at, the B10 value (36d195caf: the paid level above the origin, u = max(0, origin - v); nothing
+    # farther off than at B10 counts, a way there and back pays nothing). Codex round 7, #4: a non-finite value is NaN
+    # (never capped into a finite one) and an install registers the uncapped value (its own origin).
+    error = goal_errors(object_pose, goal_pose, object_slot, object_centroid, n)
+    for j in range(2):
+        left_to_goal = nan
+        if lift_started[n] and wp.isfinite(error[j]):
+            left_to_goal = error[j]
+            if install == 0 and wp.isfinite(goal_origin[n, j]) and error[j] > goal_origin[n, j]:
+                left_to_goal = goal_origin[n, j]
+        values[_GOAL + j] = left_to_goal
     # A0's pad reach (object_reach.py): the thumb pad's hull distance and the nearest other pad's (NaN-propagating); an
     # install takes the stored records where known (tracker.pad_reach_best: a restore's donor's, -1 pending).
     thumb_pad = object_distance[n, 0]
@@ -683,17 +733,23 @@ def _best_progress_step(
     sums = _vect()
     slacks = _vect()
     repaids = _vect()
-    # The height clear's arming (a paid new best since B10; the hold-break claw-back).
-    armed = height_armed[n] and install == 0
-    # The height's funded level F (Codex round 2 on f1b9b3e87): the paid part of its level u = origin - B since the
-    # last clear - a paid new best adds its progress, an unpaid advance of B (held but unsupported, a failure step)
-    # leaves it; 0 at an install (nothing paid in this episode).
-    funded = height_funded[n]
-    if install != 0:
-        funded = float(0.0)
     chain_set = float(1.0)
     pad_set = float(1.0)
     for q in range(_Q):
+        # The goal's errors (goal 0 the position's, 1 the rotation's) have a clear each: its regress, its arming (a paid new
+        # best since B10; the hold-break claw-back) and its funded level F (Codex round 2 on f1b9b3e87): the paid part of
+        # its level u = origin - B since the last clear - a paid new best adds its progress, an unpaid advance of B (held
+        # but unsupported, a failure step) leaves it; 0 at an install (nothing paid in this episode).
+        goal = q - _GOAL
+        is_goal = goal == 0 or goal == 1
+        goal_clear = clear_position
+        if goal == 1:
+            goal_clear = clear_rotation
+        armed = bool(False)
+        funded = float(0.0)
+        if is_goal and install == 0:
+            armed = goal_armed[n, goal]
+            funded = goal_funded[n, goal]
         # The gate and the phase rate of the bound row, of the step-start row for the start_q quantities.
         rate_row = row
         if start_q[q]:
@@ -704,14 +760,14 @@ def _best_progress_step(
         tw = two_way_q[q] or (install == 0 and frontier_q[q] and start_row == frontier_row and entered_now)
         if q == _KEPT:
             is_open = is_open and kept_active[n] != 0
-        elif q == _HEIGHT:
+        elif is_goal:
             is_open = is_open and lift_started[n]
         # The shadow record's gate: the same, with its own live-depth record.
         shadow_open = is_open
         if while_depth_q[q]:
             is_open = is_open and deep_before
             shadow_open = shadow_open and shadow_deep_before
-        # K's and the height's values are defined where their own gates are open (whatever the support).
+        # K's and the goal errors' values are defined where their own gates are open (whatever the support).
         defined = is_open
         # No guidance while the object is unsupported (layout R; ladder.step_supported) - in the table phase only (the
         # quantity's gate row before the lift rows; the user 11-30: "两组都去掉以后统统去掉！").
@@ -719,15 +775,16 @@ def _best_progress_step(
             is_open = False
             shadow_open = False
         # The lift-row guidance pays only while the object is held (physical S2; the user 11-30: "可以") - closed, B
-        # follows unpaid; the height is frozen while not held instead (its own rule).
-        if install == 0 and (not support_rows[rate_row]) and (not held[n]) and q != _HEIGHT:
+        # follows unpaid; the goal's errors are frozen while not held instead (their own rule).
+        if install == 0 and (not support_rows[rate_row]) and (not held[n]) and (not is_goal):
             is_open = False
             shadow_open = False
         v = values[q]
         if not running:
             v = nan
-        # Off the table a frozen quantity's B and payment stay (pending too); the height's while the object is not held.
-        frozen = (frozen_q[q] and not on_table) or (q == _HEIGHT and not held[n])
+        # Off the table a frozen quantity's B and payment stay (pending too); the goal errors' while the object is not
+        # held.
+        frozen = (frozen_q[q] and not on_table) or (is_goal and not held[n])
         # The ring's sample, NaN where it is ineligible (a frozen quantity).
         if install == 0:
             sample = v
@@ -738,23 +795,23 @@ def _best_progress_step(
         g = float(0.0)
         pay = float(0.0)
         gain = float(0.0)
-        # K is pending where its own gate is closed; the height until B10's confirmation, never again after it
+        # K is pending where its own gate is closed; a goal error until B10's confirmation, never again after it
         # (whatever closes its gate, its record follows its best unpaid: it is set once per episode); every other
         # quantity, and K closed by the support alone, follows its best unpaid.
         tracked = q != _KEPT or defined
-        if q == _HEIGHT:
+        if is_goal:
             tracked = lift_started[n]
-        # The height's clear (the hold-break claw-back): armed, the lift started, a regress of height_clear from the record -
+        # A goal error's clear (the hold-break claw-back): armed, the lift started, a regress of goal_clear from the record -
         # before the freezes (unheld or unsupported too); none at all on a failure step (Codex round 3 on d070e7bcd, #2).
-        clear = (q == _HEIGHT and install == 0 and armed and lift_started[n] and (not failed[n]) and wp.isfinite(v)
-                 and wp.isfinite(b) and (v - b) * rise[n] >= height_clear)
+        clear = (is_goal and install == 0 and armed and lift_started[n] and (not failed[n]) and wp.isfinite(v)
+                 and wp.isfinite(b) and v - b >= goal_clear)
         if install != 0:
             b = nan
             if (is_open or tracked) and wp.isfinite(v):
                 b = v
         elif clear:
             # One lump: the funded part above the value's level u(v) = origin - v; B = v, disarmed, F not above u(v).
-            u_now = height_origin[n] - v
+            u_now = goal_origin[n, goal] - v
             if not wp.isfinite(u_now):
                 u_now = float(0.0)
             pay = -(rates[rate_row, q] * wp.max(funded - u_now, 0.0))
@@ -828,8 +885,8 @@ def _best_progress_step(
                     pay = pay - charge
             b = rebased
             g = float(0.0)
-        # A paid new best of the height arms its clear.
-        if q == _HEIGHT and pay > 0.0:
+        # A paid new best of a goal error arms its clear.
+        if is_goal and pay > 0.0:
             armed = True
             funded = funded + gain
         # The switch A10's confirmation installs ladder B's quantities at their current values, unpaid (no rebase; the shadow the
@@ -908,6 +965,28 @@ def _best_progress_step(
             if wp.isfinite(b):
                 mirrored = b
             pad_best[n, q - _THUMB_PAD] = mirrored
+        # A goal error's clear: its origin - the value its record registered at (the first from B10, an install's), NaN while
+        # pending, 0 there for the critic -, its armed bit and its funded level.
+        if is_goal:
+            registered = goal_origin[n, goal]
+            if install != 0:
+                registered = nan
+            if wp.isnan(registered) and wp.isfinite(b):
+                registered = b
+            goal_origin[n, goal] = registered
+            goal_armed[n, goal] = armed
+            goal_funded[n, goal] = funded
+            shown_origin = float(0.0)
+            if wp.isfinite(registered):
+                shown_origin = registered
+            armed_bit = float(0.0)
+            if armed:
+                armed_bit = float(1.0)
+            if install == 0:
+                goal_paid[n, goal] = goal_paid[n, goal] + pay
+            critic[n, _CLAW + 3 * goal] = shown_origin
+            critic[n, _CLAW + 3 * goal + 1] = armed_bit
+            critic[n, _CLAW + 3 * goal + 2] = funded
         if family_q[q] < 0:
             critic[n, set_column[q]] = initialized
         elif family_q[q] == 0:
@@ -916,16 +995,6 @@ def _best_progress_step(
             pad_set = wp.min(pad_set, initialized)
         t = terms[q]
         sums[t] = sums[t] + pay
-    height_armed[n] = armed
-    height_funded[n] = funded
-    # The height's origin: the value its record registered at (the first from B10, an install's), NaN while pending.
-    origin_now = height_origin[n]
-    if install != 0:
-        origin_now = nan
-    hb = best[n, _HEIGHT]
-    if wp.isnan(origin_now) and wp.isfinite(hb):
-        origin_now = hb
-    height_origin[n] = origin_now
     critic[n, _SET] = chain_set
     critic[n, _SET + 1] = pad_set
     # The exposures x_f, x_p (0 where not finite).
@@ -934,16 +1003,6 @@ def _best_progress_step(
         if wp.isfinite(exposure[j]):
             shown_x = exposure[j]
         critic[n, _EXPOSURE + j] = shown_x
-    # The height clear's state: its origin (0 pending), its armed bit and its funded level.
-    shown_origin = float(0.0)
-    if wp.isfinite(origin_now):
-        shown_origin = origin_now
-    critic[n, _CLAW] = shown_origin
-    armed_bit = float(0.0)
-    if armed:
-        armed_bit = float(1.0)
-    critic[n, _CLAW + 1] = armed_bit
-    critic[n, _CLAW + 2] = funded
     if install == 0:
         frontier_entered[n] = entered_now
     entered_bit = float(0.0)
@@ -978,13 +1037,13 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
                             row_fingers, row_valid, signature, direction_score, direction_valid, recall_length: float,
                             node_angle, distal, chain_value, start, joint_rms, joint_max,
                             clearance, on_table_limit: float, approach_angle, cone: float, reference_height,
-                            height_target, rise,
-                            object_pose, object_slot, object_centroid, origins,
+                            goal_pose, object_pose, object_slot, object_centroid, origins,
                             table_height: float, exposure_targets, reference_palm_position, reference_palm_quaternion,
                             exposure_palm, exposure_palm_weights, exposure_fingers, exposure_finger_weights,
-                            slot_grasp, per_finger: int, object_distance, lift_started, held, qualified, s2_run,
-                            inverse_hold_ticks: float, pad_best, height_armed,
-                            height_clear: float, height_origin, height_funded,
+                            slot_grasp, per_finger: int, object_distance, lift_started, goal_started, held, qualified,
+                            s2_run,
+                            inverse_hold_ticks: float, pad_best, goal_armed,
+                            clear_position: float, clear_rotation: float, goal_origin, goal_funded, goal_paid,
                             a0_run, a0_row: int, a0_hold: int, inverse_a0_hold: float, table_force, body_mass, gravity: float, press_allowance: float, kept_value,
                             kept_active, rates, lower, terms, coupled_q, frozen_q, while_depth_q, resets_q,
                             two_way_q, frontier_q,
@@ -1015,26 +1074,27 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
     where not ``valid``); the hold G_A (q ? 1 : s2_run / hold; where the step-start row is ``a0_row``: min(``a0_run``,
     ``a0_hold``) x ``inverse_a0_hold``; NaN for a non-finite force or weight); the approach excess max(0,
     ``approach_angle`` - ``cone``) (NaN for a non-finite angle); the live depth max(0, -``reference_height``) (NaN for a
-    non-finite h; reference_depth.live_depth); K's ``kept_value``; the height error |``height_target`` -
-    z_obj| / ``rise``, z_obj the height of the surface centroid ``object_centroid`` [``object_slot``] at ``object_pose``
-    (centroid_height.py) (NaN unless ``rise`` is finite and positive) not above ``height_origin`` (the value
-    its record registered at, kept here; an install re-registers). The height's clear: where ``height_armed``, the lift
-    started and finite v, B with (v - B) ``rise`` >= ``height_clear`` [m]: return the gate row's
-    rate x max(0, F - (origin - v)) of the funded level F ``height_funded`` (the paid part of its level since the last
+    non-finite h; reference_depth.live_depth); K's ``kept_value``; the object's position and rotation errors from its goal
+    (goal_distance.py: ``object_pose`` against ``goal_pose``, the surface centroid ``object_centroid`` [``object_slot``]),
+    NaN before ``lift_started``, each not above its column of ``goal_origin`` (N, 2) (the value its record registered at,
+    kept here; an install re-registers). Each one's clear: where its ``goal_armed`` (N, 2), the lift started and finite v, B
+    with v - B >= its regress (``clear_position`` [m], ``clear_rotation`` [rad]): return the gate row's
+    rate x max(0, F - (origin - v)) of its funded level F ``goal_funded`` (N, 2) (the paid part of its level since the last
     clear - an unpaid advance of B is never charged; Codex round 2 on f1b9b3e87; none on a failure step), F = min(F,
-    origin - v),
-    v) (a lump), B = v, disarmed, before the freezes; a paid height step arms it (an install disarms). A halted environment's values
+    origin - v) (a lump), B = v, disarmed, before the freezes; a paid step of its own towards the goal arms it (an install
+    disarms). A step first starts both errors' records anew in the environments ``goal_started`` (start_goal_records) and adds
+    their payments to ``goal_paid`` (N, 2) (log only). A halted environment's values
     are NaN. The reference hand's seated exposure (seated_exposure.seated_exposure at the object pose over the table top
     origins_z + ``table_height`` with the ``clearance``, the target's row in ``exposure_targets``) only for the critic.
     Gates: ``row_gates`` (K, Q) at the bound row ``level - 1`` (the ``start_q`` quantities at the step-start row
     min(``confirmed`` - ``delta_h``, K - 1), ``delta_h`` the boundary's change of h
     (ladder.LadderState.step_h_delta): this boundary's confirmations do not close them yet; an install at the
-    bound row; a zero phase rate is a closed gate already, guidance_rows), K also ``kept_active``, the height also
+    bound row; a zero phase rate is a closed gate already, guidance_rows), K also ``kept_active``, the goal's errors also
     ``lift_started`` (B10 confirmed: a lift row bound), the ``while_depth_q`` quantities also the live depth's B before
     the step above 0 (their shadow on the depth's shadow), every quantity also the object's support (``supported``; a step) where its gate row is a
-    table-phase row (``support_rows``) and, on a lift row, but the height, ``held``. Per quantity: a closed gate pays
+    table-phase row (``support_rows``) and, on a lift row, but the goal's errors, ``held``. Per quantity: a closed gate pays
     nothing and gives gap 0; there B follows the episode's best unpaid (pending takes a finite value, then the better of
-    B and the value; a non-finite value leaves B), except K and the height where their own gates (``row_gates`` and
+    B and the value; a non-finite value leaves B), except K and the goal's errors where their own gates (``row_gates`` and
     ``kept_active`` / ``lift_started``) are closed: pending there, and a
     ``two_way_q`` level, which keeps B (its paid level L); an install sets B to the value (NaN if not finite, and NaN for
     a closed pending one), unpaid; else (open) a finite value: B pending takes it unpaid, otherwise progress = (B - v if
@@ -1043,7 +1103,7 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
     the bound row's ``coupled_rows``; 0 on a ``failed`` step) for the ``coupled_q`` quantities, 0 for the others on a
     ``failed`` step. A step leaves the B of a ``frozen_q`` quantity unchanged, pays it nothing and gives it gap 0 where
     the object is not on the table (``clearance`` above ``on_table_limit``; table_support.object_on_table), and the
-    height's where the object is not ``held``, whatever their gates. A step writes the values into the ring ``history``
+    goal errors' where the object is not ``held``, whatever their gates. A step writes the values into the ring ``history``
     (N, H, Q) at ``history_count`` mod H (NaN, ineligible, for a frozen quantity); where ``new_high`` (ladder.LadderState.step_new_high) every ``resets_q``
     quantity then takes as B its best finite value of the ring's last min(``row_hold`` of the confirmed row,
     ``history_count`` + 1) entries (NaN without one; NaN where closed and not tracked), on or off the table, after this
@@ -1061,7 +1121,7 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
     set, this step included (records before).
     ``critic`` (N, CRITIC_COLUMNS): the gaps (a frozen quantity's current value, 0 where not finite), B (0 when
     pending), the set bits of the scalar quantities (at ``set_column``), one per family (``family_q`` 0 / 1: every
-    member set), the exposures (0 where not finite), the height clear's origin (0 pending), armed bit and funded
+    member set), the exposures (0 where not finite), each goal clear's origin (0 pending), armed bit and funded
     level and the frontier latch. Step only: ``rate`` (N, T) = the sum
     over each term's quantities (in order) of their payments; the table region's term ``region_rate`` / (1 + u^6 + w^6), u = (x - origin x) x
     ``inverse_region_x``, w = (y - origin y) x ``inverse_region_y`` of the object's root (u^6 as (u u)(u u)(u u)), where
@@ -1151,11 +1211,17 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
     a0 = a0_run.clamp_max(a0_hold).to(torch.float32) * inverse_a0_hold
     hold = torch.where(table_force <= allowed, torch.where(hold_row == a0_row, a0, memory), 0.0)
     hold = torch.where(torch.isfinite(table_force) & torch.isfinite(allowed), hold, nan)
-    raw_error = (height_target - centroid_height_reference(object_pose, object_slot, object_centroid)).abs() / rise
-    height_error = torch.where(torch.isfinite(rise) & (rise > 0.0) & torch.isfinite(raw_error), raw_error, nan)
+    goal = GOAL_QUANTITIES
     if not install:
-        height_error = torch.where(torch.isfinite(height_origin) & (height_error > height_origin), height_origin,
-                                   height_error)
+        # start_goal_records.
+        anew = goal_started[:, None]
+        for record, value in ((best[:, goal], nan[:, None]), (shadow[:, goal], nan[:, None]), (goal_origin, nan[:, None]),
+                              (goal_armed, False), (goal_funded, 0.0)):
+            record.copy_(torch.where(anew, value, record))
+    error = goal_errors_reference(object_pose, goal_pose, object_slot, object_centroid)
+    left_to_goal = torch.where(lift_started[:, None] & torch.isfinite(error), error, float("nan"))
+    if not install:
+        left_to_goal = torch.where(torch.isfinite(goal_origin) & (left_to_goal > goal_origin), goal_origin, left_to_goal)
     # A0's pad reach: the thumb's distance, the other four's NaN-propagating smallest; an install the stored records.
     thumb_pad = object_distance[:, 0]
     others = object_distance[:, 1:5]
@@ -1173,20 +1239,21 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
                          (_DIRECTION_QUANTITY, direction),
                          (QUANTITY_NAMES.index("joint_error_rms"), joint_rms + metric),
                          (QUANTITY_NAMES.index("joint_error_max"), joint_max + metric), (_HOLD_QUANTITY, hold),
-                         (APPROACH_QUANTITY, excess), (_KEPT_QUANTITY, kept_value), (HEIGHT_QUANTITY, height_error),
+                         (APPROACH_QUANTITY, excess), (_KEPT_QUANTITY, kept_value),
                          (THUMB_PAD_QUANTITY, thumb_pad), (OTHER_PAD_QUANTITY, other_pad)):
         columns[index] = value
+    columns[GOAL_QUANTITIES] = left_to_goal.unbind(-1)
     for first, value in zip((CHAIN_QUANTITY, PAD_QUANTITY), family_values):
         columns[first:first + 6] = value.unbind(-1)
     values = torch.stack(columns, -1)
     values = torch.where(running[:, None], values, float("nan"))
     opens = gates.clone()
     opens[:, _KEPT_QUANTITY] = gates[:, _KEPT_QUANTITY] & (kept_active != 0)
-    opens[:, HEIGHT_QUANTITY] = gates[:, HEIGHT_QUANTITY] & lift_started
+    opens[:, GOAL_QUANTITIES] = gates[:, GOAL_QUANTITIES] & lift_started[:, None]
     # The approach excess's condition: the live depth's record before the step above 0 (the shadow gate on the shadow's).
     shadow_opens = opens & ~(while_depth_q[None, :] & ~(shadow[:, DEPTH_QUANTITY] > 0.0)[:, None])
     opens = opens & ~(while_depth_q[None, :] & ~(best[:, DEPTH_QUANTITY] > 0.0)[:, None])
-    # K's and the height's values are defined where their own gates are open (whatever the support).
+    # K's and the goal errors' values are defined where their own gates are open (whatever the support).
     defined = opens.clone()
     if not install:
         # The support closes the gates on the table-phase gate rows only (the lift phase carries no support rule, the
@@ -1195,15 +1262,15 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
         held_open = supported[:, None] | ~table_row
         opens = opens & held_open
         shadow_opens = shadow_opens & held_open
-        # The lift-row guidance pays only while held (the kernel's block); the height freezes instead.
+        # The lift-row guidance pays only while held (the kernel's block); the goal's errors freeze instead.
         unheld = ~table_row & ~held[:, None]
-        unheld[:, HEIGHT_QUANTITY] = False
+        unheld[:, GOAL_QUANTITIES] = False
         opens = opens & ~unheld
         shadow_opens = shadow_opens & ~unheld
-    # Off the table a frozen_q quantity's B and payment stay (a non-finite clearance counts as on it); the height's while
-    # the object is not held.
+    # Off the table a frozen_q quantity's B and payment stay (a non-finite clearance counts as on it); the goal errors'
+    # while the object is not held.
     frozen = frozen_q[None, :] & (clearance > on_table_limit)[:, None]
-    frozen[:, HEIGHT_QUANTITY] = frozen[:, HEIGHT_QUANTITY] | ~held
+    frozen[:, GOAL_QUANTITIES] = frozen[:, GOAL_QUANTITIES] | ~held[:, None]
     frozen = frozen & (not install)
     lost = failed if not install else torch.zeros_like(failed)
     factor = torch.where(coupled_rows[row] & ~qualified, background, 1.0)
@@ -1218,11 +1285,11 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
         two_way = two_way | (frontier_q[None, :] & ((start_row == frontier_row) & entered_now)[:, None])
     pay = torch.where(step & ((progress > 0.0) | two_way), row_rates * progress, 0.0)
     pay = torch.where(lost[:, None], 0.0, torch.where(coupled_q[None, :] & ~two_way, pay * factor[:, None], pay))
-    # K is pending where its own gate is closed; the height until B10's confirmation, never again after it; every
+    # K is pending where its own gate is closed; a goal error until B10's confirmation, never again after it; every
     # other quantity, and K closed by the support alone, follows its best unpaid.
     tracked = torch.ones_like(opens)
     tracked[:, _KEPT_QUANTITY] = defined[:, _KEPT_QUANTITY]
-    tracked[:, HEIGHT_QUANTITY] = lift_started
+    tracked[:, GOAL_QUANTITIES] = lift_started[:, None]
     if install:
         new_best = torch.where((opens | tracked) & finite_v, values, float("nan"))
     else:
@@ -1235,25 +1302,26 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
         # Off the table a frozen quantity's B stays (pending too).
         new_best = torch.where(frozen, best, new_best)
     new_gap = torch.where(step & (progress < 0.0), -progress, 0.0)
-    # The height's clear (the kernel's branch; before the freezes; none on a failure step): one
+    # The goal errors' clears, each on its own (the kernel's branch; before the freezes; none on a failure step): one
     # lump of its funded part back to the value, B = v, disarmed; a paid new best arms it.
-    h_v, h_b = values[:, HEIGHT_QUANTITY], best[:, HEIGHT_QUANTITY]
-    clear = ((not install) & height_armed & lift_started & ~failed & torch.isfinite(h_v) & torch.isfinite(h_b)
-             & ((h_v - h_b) * rise >= height_clear))
-    u_now = height_origin - h_v
+    g_v, g_b = values[:, goal], best[:, goal]
+    clear = ((not install) & goal_armed & (lift_started & ~failed)[:, None] & torch.isfinite(g_v) & torch.isfinite(g_b)
+             & (g_v - g_b >= g_v.new_tensor((clear_position, clear_rotation))))
+    u_now = goal_origin - g_v
     u_now = torch.where(torch.isfinite(u_now), u_now, 0.0)
-    returned = (height_funded - u_now).clamp_min(0.0)
-    pay[:, HEIGHT_QUANTITY] = torch.where(clear, -(row_rates[:, HEIGHT_QUANTITY] * returned), pay[:, HEIGHT_QUANTITY])
-    new_best[:, HEIGHT_QUANTITY] = torch.where(clear, h_v, new_best[:, HEIGHT_QUANTITY])
-    new_gap[:, HEIGHT_QUANTITY] = torch.where(clear, 0.0, new_gap[:, HEIGHT_QUANTITY])
+    returned = (goal_funded - u_now).clamp_min(0.0)
+    pay[:, goal] = torch.where(clear, -(row_rates[:, goal] * returned), pay[:, goal])
+    new_best[:, goal] = torch.where(clear, g_v, new_best[:, goal])
+    new_gap[:, goal] = torch.where(clear, 0.0, new_gap[:, goal])
     if install:
-        height_armed.copy_(torch.where(include, False, height_armed))
-        height_funded.copy_(torch.where(include, 0.0, height_funded))
+        goal_armed.copy_(torch.where(include[:, None], False, goal_armed))
+        goal_funded.copy_(torch.where(include[:, None], 0.0, goal_funded))
     else:
-        gained = pay[:, HEIGHT_QUANTITY] > 0.0
-        height_funded.copy_(torch.where(clear, torch.minimum(height_funded, u_now),
-                                        torch.where(gained, height_funded + progress[:, HEIGHT_QUANTITY], height_funded)))
-        height_armed.copy_((height_armed & ~clear) | gained)
+        gained = pay[:, goal] > 0.0
+        goal_funded.copy_(torch.where(clear, torch.minimum(goal_funded, u_now),
+                                      torch.where(gained, goal_funded + progress[:, goal], goal_funded)))
+        goal_armed.copy_((goal_armed & ~clear) | gained)
+        goal_paid.copy_(goal_paid + pay[:, goal])
     # The switch A10's confirmation installs ladder B's quantities at their current values, unpaid.
     installed = switching[:, None] & switch_q[None, :]
     new_best = torch.where(installed, torch.where(finite_v, values, float("nan")), new_best)
@@ -1325,15 +1393,14 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
     shadow.copy_(torch.where(rows, new_shadow, shadow))
     gap.copy_(torch.where(rows, new_gap, gap))
     critic[:, :CLAW_COLUMN] = torch.where(rows, new_critic, critic[:, :CLAW_COLUMN])
-    # The height's origin (the value its record registered at; an install re-registers).
-    origin = torch.where(include, float("nan"), height_origin) if install else height_origin
-    origin = torch.where(torch.isnan(origin) & torch.isfinite(new_best[:, HEIGHT_QUANTITY]),
-                         new_best[:, HEIGHT_QUANTITY], origin)
-    height_origin.copy_(torch.where(rows[:, 0], origin, height_origin))
-    # The height clear's critic columns (the kernel's).
-    claw = torch.stack((torch.where(torch.isfinite(height_origin), height_origin, 0.0), height_armed.to(critic.dtype),
-                        height_funded), -1)
-    critic[:, CLAW_COLUMN:CLAW_COLUMN + 3] = torch.where(rows, claw, critic[:, CLAW_COLUMN:CLAW_COLUMN + 3])
+    # The goal errors' origins (the value each record registered at; an install re-registers).
+    origin = torch.where(rows, float("nan"), goal_origin) if install else goal_origin
+    origin = torch.where(torch.isnan(origin) & torch.isfinite(new_best[:, goal]), new_best[:, goal], origin)
+    goal_origin.copy_(torch.where(rows, origin, goal_origin))
+    # The goal clears' critic columns (the kernel's): per error its origin, armed bit and funded level.
+    claw = torch.stack((torch.where(torch.isfinite(goal_origin), goal_origin, 0.0), goal_armed.to(critic.dtype),
+                        goal_funded), -1).flatten(1)
+    critic[:, CLAW_COLUMNS] = torch.where(rows, claw, critic[:, CLAW_COLUMNS])
     # The frontier's latch.
     if not install:
         frontier_entered.copy_(entered_now)
@@ -1429,7 +1496,7 @@ def guidance_rows(layout, shaping_arm: str, device) -> dict[str, torch.Tensor]:
     gates = [[open_ and rates[k][i] > 0.0 for k, open_ in enumerate(_rule_rows(q.gate, layout, arm))]
              for i, q in enumerate(QUANTITIES)]
     # The quantities the switch A10's confirmation installs: closed in ladder A, open on a table row of ladder B (B0 .. B10: the
-    # finger part and the recall). Not the height, whose gate opens only on the lift rows once T is stored (never
+    # finger part and the recall). Not the goal's errors, whose gates open only on the lift rows (never
     # refreshed by the switch to ladder B; the user 11-30, "注意最好高度刷新问题").
     table_b = range(layout.b0_row - 1, layout.final_hold_row)
     switch = [rates_of(q, shaping_arm)[0] == 0.0 and rates_of(q, shaping_arm)[1] > 0.0
@@ -1502,14 +1569,16 @@ class BestProgress:
         self.row_hold = torch.full((layout.K,), ladder.hold_steps, dtype=torch.long, device=device)
         self.history = torch.full((n, ladder.hold_steps, len(QUANTITIES)), float("nan"), device=device)
         self.history_count = torch.zeros(n, dtype=torch.long, device=device)
-        # The height clear's arming (a paid new best since B10's confirmation; the hold-break claw-back) and its
-        # regress [m].
-        self.height_armed = torch.zeros(n, dtype=torch.bool, device=device)
-        self._height_clear = f32(HEIGHT_CLEAR_M)
-        # The height's origin (the value its record registered at; NaN while pending).
-        self.height_origin = torch.full((n,), float("nan"), device=device)
-        # The height's funded level (the paid part of its level since the last clear; Codex round 2 on f1b9b3e87).
-        self.height_funded = torch.zeros(n, device=device)
+        # The goal errors' clears (position, rotation): the arming (a paid new best since B10's confirmation; the
+        # hold-break claw-back) and the regress [m], [rad].
+        self.goal_armed = torch.zeros(n, 2, dtype=torch.bool, device=device)
+        self._goal_clear = (f32(GOAL_CLEAR_M), f32(GOAL_CLEAR_RAD))
+        # Their origins (the value each record registered at; NaN while pending).
+        self.goal_origin = torch.full((n, 2), float("nan"), device=device)
+        # Their funded levels (the paid part of the level since the last clear; Codex round 2 on f1b9b3e87) and what each
+        # has paid since the episode start, net of its clears (log only: lift.GoalLog).
+        self.goal_funded = torch.zeros(n, 2, device=device)
+        self.goal_paid = torch.zeros(n, 2, device=device)
         self._region = (f32(TABLE_REGION_RATE), reciprocal_f32(TABLE_REGION_HALF_AXES_M[0]),
                         reciprocal_f32(TABLE_REGION_HALF_AXES_M[1]))
         # A0's pad reach distances (object_reach.py; NaN for an arm without them) and A0's run for the contact hold
@@ -1573,7 +1642,7 @@ class BestProgress:
         nan = float("nan")
         return [(self.best, nan), (self.start, nan), (self.gap, 0.0), (self.critic, 0.0), (self.episode, 0.0),
                 (self.reset_slack, 0.0), (self.shadow, nan), (self.reset_repaid, 0.0), (self.seed_pending, True),
-                (self.height_armed, False), (self.height_origin, nan), (self.height_funded, 0.0),
+                (self.goal_armed, False), (self.goal_origin, nan), (self.goal_funded, 0.0), (self.goal_paid, 0.0),
                 (self.frontier_entered, False)]
 
     def restart(self) -> None:
@@ -1615,14 +1684,13 @@ class BestProgress:
                 t.current_contact_signature, t.current_direction_score, t.current_direction_valid,
                 self._recall_length, t.target_node_angle_rad, self.distal, t.target_chain_value_m, self.start,
                 t.target_hand_rms_error_rad, t.target_hand_max_error_rad, t.object_clearance_m, self._on_table,
-                t.target_approach_angle_rad, self._cone, t.target_reference_height_m, lift.height_target,
-                lift.c_rise, t._asset.data.root_link_pose_w.torch,
-                t.centroid_height.slot, t.centroid_height.centroid_m,
+                t.target_approach_angle_rad, self._cone, t.target_reference_height_m, lift.goal_pose_w,
+                t._asset.data.root_link_pose_w.torch, t.goal_errors.slot, t.goal_errors.centroid_m,
                 t._env.scene.env_origins,
-                self._table_height, *self.exposure_tables(), self.object_distances(), lift.active,
+                self._table_height, *self.exposure_tables(), self.object_distances(), lift.active, lift.goal_started,
                 t.current_possession,
-                memory.qualified, memory.s2_run, self._constants[0], t.pad_reach_best, self.height_armed,
-                self._height_clear, self.height_origin, self.height_funded, t.ladder.a0_run, *self._a0,
+                memory.qualified, memory.s2_run, self._constants[0], t.pad_reach_best, self.goal_armed,
+                *self._goal_clear, self.goal_origin, self.goal_funded, self.goal_paid, t.ladder.a0_run, *self._a0,
                 t.object_table_contact_force_n,
                 t._asset.data.body_mass.torch, self._constants[1], self._constants[2],
                 self._no_kept if kept is None else kept.value,
@@ -1798,10 +1866,10 @@ def best_progress_contract(env) -> dict:
         if term is None or term.func is not BestProgressReward or float(term.weight) != 1.0 \
                 or term.params.get("term") != name:
             raise ValueError(f"The stage needs the best-so-far term {name} (BestProgressReward at weight 1).")
-    return {"kind": ("best_so_far_linear_raw_quantities_v12_layout_t_a0_then_ladder_b_phase_rates_a0_confirmation_"
-                     "install_settled_record_reset_t5s_approach_excess_and_live_depth_records_frozen_off_the_table_height_best_so_far_"
-                     "from_b10_finger_quantities_two_way_uncoupled_at_the_b9_to_b10_frontier_"
-                     "and_region_level"),
+    return {"kind": ("best_so_far_linear_raw_quantities_v14_layout_t_a0_then_ladder_b_phase_rates_a0_confirmation_"
+                     "install_settled_record_reset_t5s_approach_excess_and_live_depth_records_frozen_off_the_table_the_objects_"
+                     "goal_position_and_rotation_errors_best_so_far_from_b10_finger_quantities_two_way_uncoupled_at_the_b9_"
+                     "to_b10_frontier_and_region_level"),
             "quantities": [{"name": q.name, "lower_is_better": q.lower,
                             "rates": {arm: list(rates_of(q, arm)) for arm in SHAPING_ARMS}, "term": q.term,
                             "gate": q.gate, "memory_coupled_payment": q.coupled, "unit": q.unit,
@@ -1821,20 +1889,19 @@ def best_progress_contract(env) -> dict:
                            "for_the_start_rules_a_zero_rate_gate_closed_ladder_b_installed_unpaid_at_a0s_confirmation"),
             "object_reach": {"quantities": [q.name for q in QUANTITIES if q.object_reach]},
             "record_reset": ("a_new_episode_high_row_resets_every_B_to_its_best_of_the_rows_hold_window_values_"
-                             "after_the_steps_own_payment_the_heights_unheld_values_"
+                             "after_the_steps_own_payment_the_goal_errors_unheld_values_"
                              "ineligible_only_the_resets_quantities_a_worse_finite_rebase_charged_rate_times_factor_"
                              "times_the_drop_at_the_bound_rows_rate_and_open_gate_the_steps_coupling_factor"),
             "support": ("no_guidance_while_the_object_is_unsupported_ladder_step_supported_arms_with_the_support_rule_"
                         "the_others_read_supported_on_the_table_phase_gate_rows_only_the_lift_"
                         "phase_11_to_12_none_a_centre_5mm_below_the_top_ends_the_episode_the_lift_row_guidance_but_the_"
-                        "height_only_while_held"),
-            "height": {"quantity": "object_height_error", "full_lift_payment": HEIGHT_PROGRESS_TOTAL,
-                       "clear_m": HEIGHT_CLEAR_M,
-                       "rule": ("best_so_far_abs_z_obj_centre_minus_t_over_t_minus_z_b10_lower_better_lift_rows_11_"
-                                "to_12_open_from_b10s_confirmation_pending_until_then_frozen_while_not_held_physical_"
-                                "s2_no_record_"
-                                "reset_no_support_rule_funded_clear_"
-                                "none_on_a_failure_step")},
+                        "goal_errors_only_while_held"),
+            "object_goal": {"quantities": list(QUANTITY_NAMES[GOAL_QUANTITIES]),
+                            "clear_m": GOAL_CLEAR_M, "clear_rad": GOAL_CLEAR_RAD,
+                            "rule": ("best_so_far_position_and_rotation_errors_of_the_object_from_its_goal_each_on_its_own_"
+                                     "lower_better_lift_rows_11_to_12_open_from_b10s_confirmation_pending_until_then_"
+                                     "capped_at_the_value_there_frozen_while_not_held_physical_s2_no_record_reset_no_"
+                                     "support_rule_funded_clear_none_on_a_failure_step")},
             "approach": {"quantity": "approach_excess", "cone_rad": APPROACH_CONE_RAD,
                          "on_table": dict(TABLE_SUPPORT_RULE),
                          "rule": ("best_so_far_max_0_theta_minus_cone_of_the_reference_hands_approach_angle_on_the_"
@@ -1876,15 +1943,15 @@ def best_progress_contract(env) -> dict:
             "coupling": "payment_times_BACKGROUND_without_the_memory_q_on_the_coupled_rows",
             "background": BACKGROUND, "endings": "no_refund_no_clawback_no_terminal_settlement",
             "halted": "drop_or_overload_latch_no_payment",
-            "critic": ("per_quantity_regress_behind_the_best_the_frozen_heights_current_value_B_0_pending_the_scalar_"
-                       "quantities_set_bits_one_per_finger_family_the_seated_exposures_raw_the_height_clear_state"),
+            "critic": ("per_quantity_regress_behind_the_best_a_frozen_quantitys_current_value_B_0_pending_the_scalar_"
+                       "quantities_set_bits_one_per_finger_family_the_seated_exposures_raw_the_goal_clears_state"),
             "critic_columns": list(CRITIC_COLUMNS)}
 
 
 __all__ = ["ARMS", "BestProgress", "CHAIN_QUANTITY", "CRITIC_COLUMNS", "EXPOSURE_COLUMN", "FAMILIES", "GATE_RULES",
-           "APPROACH_QUANTITY", "DEPTH_QUANTITY", "GATE_START_RULES", "HEIGHT_CLEAR_M", "HEIGHT_PROGRESS_TOTAL", "HEIGHT_QUANTITY",
-           "OTHER_PAD_QUANTITY",
-           "CLAW_COLUMN",
+           "APPROACH_QUANTITY", "DEPTH_QUANTITY", "GATE_START_RULES", "GOAL_CLEAR_M", "GOAL_CLEAR_RAD", "GOAL_QUANTITIES",
+           "GOAL_QUANTITY", "OTHER_PAD_QUANTITY",
+           "CLAW_COLUMN", "CLAW_COLUMNS",
            "TABLE_REGION_HALF_AXES_M", "TABLE_REGION_RATE", "TABLE_REGION_TERM",
            "THUMB_PAD_QUANTITY", "PAD_QUANTITY", "PHASES", "every_arm", "phase_of_row",
            "pays_object_reach", "rates_of", "SCALAR_QUANTITIES", "SHAPING_ARMS",

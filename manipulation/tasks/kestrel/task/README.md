@@ -1,8 +1,8 @@
 # The Kestrel recipe
 
 For everyone who wants to know what the policy sees, does and is paid for, or who changes one of these. Kestrel is one
-continuous task: approach an object on a table, adjust it in contact, reach the target grasp, lift the object to a commanded
-height and hold it.
+continuous task: approach an object on a table, adjust it in contact, reach the target grasp, bring the object to a goal pose
+in the air and hold it.
 
 | If you ask | Read |
 | --- | --- |
@@ -23,16 +23,16 @@ All numbers are the code defaults, which are the settings of the reference run. 
 | Task ID | `Isaac-Kestrel-FR3-H22-v0` |
 | Robot | FR3 (7 joints) with the right H22 hand (22 joints) |
 | Physics / policy rate | 240 Hz / 60 Hz |
-| Episode length | 15 s |
+| Episode length | 15 s for the first goal, then 3 s for each further one |
 | Target | palm pose in the object frame and 22 hand joint angles, per episode |
 
 ## Episode
 
 1. A sampler picks a target grasp and a start type. The environment takes the object of that grasp.
-2. The policy climbs a ladder of 28 rows. A row is confirmed when its condition holds for a short time. The confirmed row
+2. The policy climbs a ladder of 32 rows. A row is confirmed when its condition holds for a short time. The confirmed row
    never goes back within an episode.
-3. The episode ends in success when the last row is confirmed: the object is held at the commanded height in the target
-   grasp. It ends earlier at a failure or after 15 s.
+3. The last row is confirmed when the object is held at its goal pose in the target grasp. The object then gets another goal,
+   up to 11 in one episode. The episode ends in success at the last goal, and earlier at a failure or when the time is over.
 
 ## Ladder
 
@@ -49,8 +49,8 @@ reachable. In rows B it moves into the target grasp in contact, with the object 
 | B0 | At least two of the fingers that touch the object in the reference grasp carry load | 15 |
 | B1 - B9 | Palm and fingertip pad errors within the bands below, hand loaded | 15 each |
 | B10 | Palm within 2 cm and 10 deg, pads within 2 cm and 25 deg, with the reference contact of B0 | 100 |
-| 11 - 11.8 | Object at the commanded height, five rows with tighter bands (below) | 15 each |
-| 12 | Height within 1.5 cm, with the palm and pad bands of B10. Success | 100 |
+| 11 - 11.8 | Object ever closer to its goal pose in position and rotation, nine rows with tighter bands (below) | 15 each |
+| 12 | Object within 2 cm and 10 deg of its goal pose, with the palm and pad bands of B10 | 100 for each goal |
 
 The reference depth says whether the target grasp is reachable. It places the target hand on the object's current pose and
 measures how deep the lowest point of that hand is below the table top. At zero the whole hand fits above the table.
@@ -69,16 +69,20 @@ Bands of rows B1 to B9. The pad error is that of the worst fingertip.
 | B8 | 3.17 | 17.8 | 3.17 | 37.1 |
 | B9 | 2.52 | 13.4 | 2.52 | 30.5 |
 
-Bands of the lift rows:
+Bands of the lift rows. The first two columns are the errors of the object from its goal pose; both must hold.
 
-| Row | Height (cm) | Palm position (cm) | Palm rotation (deg) | Pad position (cm) | Pad angle (deg) |
-| --- | --- | --- | --- | --- | --- |
-| 11 | 5.0 | 5.0 | 30 | 3.0 | 50 |
-| 11.2 | 4.3 | 4.4 | 26 | 2.8 | 45 |
-| 11.4 | 3.6 | 3.8 | 22 | 2.6 | 40 |
-| 11.6 | 2.9 | 3.2 | 18 | 2.4 | 35 |
-| 11.8 | 2.2 | 2.6 | 14 | 2.2 | 30 |
-| 12 | 1.5 | 2.0 | 10 | 2.0 | 25 |
+| Row | Object position (cm) | Object rotation (deg) | Palm position (cm) | Palm rotation (deg) | Pad position (cm) | Pad angle (deg) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 11 | 29.6 | 134.8 | 5.0 | 30.0 | 3.0 | 50.0 |
+| 11.1 | 22.0 | 101.0 | 4.7 | 27.8 | 2.9 | 47.2 |
+| 11.2 | 16.3 | 75.6 | 4.3 | 25.6 | 2.8 | 44.4 |
+| 11.3 | 12.1 | 56.6 | 4.0 | 23.3 | 2.7 | 41.7 |
+| 11.4 | 8.9 | 42.4 | 3.7 | 21.1 | 2.6 | 38.9 |
+| 11.5 | 6.6 | 31.8 | 3.3 | 18.9 | 2.4 | 36.1 |
+| 11.6 | 4.9 | 23.8 | 3.0 | 16.7 | 2.3 | 33.3 |
+| 11.7 | 3.6 | 17.8 | 2.7 | 14.4 | 2.2 | 30.6 |
+| 11.8 | 2.7 | 13.4 | 2.3 | 12.2 | 2.1 | 27.8 |
+| 12 | 2.0 | 10.0 | 2.0 | 10.0 | 2.0 | 25.0 |
 
 How a row is confirmed:
 
@@ -86,13 +90,30 @@ How a row is confirmed:
   object at every physics step. A1 to A10 are counted in parallel, and so are B0 to B10, so a deep row can confirm the rows
   before it.
 - **Lift rows** need 12 control steps in total. A break does not reset the count. They are confirmed one after the other.
-  The hand must not lean on the table (at most 5 N in total).
+  The hand must not lean on the table (at most 5 N in total). The bands are the same for every goal, near or far. So the
+  rows 11 to 11.8 whose bands the object already meets when B10 is confirmed are passed at that moment. Row 12 never is.
 - **Payment** is spread over the 12 steps: each new best count pays one twelfth, and the confirmation pays the rest.
-- **Rows met at the start are not paid.** A start that already meets some A or B rows passes them without payment. B0 is
-  not paid either when a deeper B row is confirmed first.
+- **Rows met at the start are not paid.** A start that already meets some A or B rows passes them without payment. So do
+  the lift rows passed at B10. B0 is not paid either when a deeper B row is confirmed first.
 
-The commanded height is drawn per episode, 0.25 to 0.35 m above the robot base. The object's height is the height of the
-centroid of its surface.
+### Goal pose
+
+Source: `course/goal_pose.py`, `course/next_goal.py`, `state/goal_distance.py`, `mdp/object_goal.py`.
+
+A goal is a position and an orientation of the object in the robot base frame. The policy knows the first one from the first
+step.
+
+- **Draw.** At a native start 256 random arm postures are drawn around the start posture. The target grasp in the palm of each
+  gives a pose of the object. A pose counts when the object is 0.30 to 0.75 m in front of the robot, within 0.35 m to the side
+  and 0.10 to 0.50 m high, and when the arm, the palm and the object stay clear of the table. The goal is the one whose tilt is
+  nearest to a tilt drawn from 0 to 90 deg. If none counts, the goal is straight up, 0.25 to 0.35 m above the robot base.
+- **Errors.** The position error is the way of the centroid of the object's surface to its place at the goal. The rotation
+  error is the angle of the turn that is left. The rows, the progress payments and the critic all read these two.
+- **Next goals.** When row 12 is confirmed, the goal changes and the episode goes on with the same grasp. The next goal is drawn
+  in the same way around the present arm posture, at most 20 cm and 90 deg from the object. That step is still paid by the old
+  goal, and the next observation shows the new one. Row 12 starts again and pays again; the rows below it stay confirmed.
+- **Statistics.** The success of an episode, also for the grasp sampler, means that its first goal was reached. What follows is
+  logged in `Metrics/next_goal/`.
 
 ## Rewards
 
@@ -102,8 +123,8 @@ Source: `mdp/rewards.py`, `guidance/best_progress.py`, `core/mdp/rewards.py`, `c
 
 These terms guide the policy between rows. Each term pays only when its quantity becomes better than its best value so far.
 Losing progress and regaining it pays nothing. Most records restart at each newly confirmed row; those of the reference
-depth, the pad distances and the object height last for the whole episode. "-" means that the term does not pay in that
-part.
+depth and the pad distances last for the whole episode, those of the object's two errors until its goal changes. "-" means
+that the term does not pay in that part.
 
 | Quantity | Rows A | Rows B and lift | Unit |
 | --- | --- | --- | --- |
@@ -117,7 +138,8 @@ part.
 | Hand joint error, RMS and maximum | - | 0.2 each | per rad |
 | Approach angle of the target hand from straight down, beyond 100 deg | 20 | 40 | per rad |
 | Contact hold | 4 | 8 | per full level |
-| Object height error | - | 15 | per full lift, from B10 on |
+| Position error of the object from its goal pose | - | 75 | per m, lift rows, while the object is held |
+| Rotation error of the object from its goal pose | - | 8 | per rad, lift rows, while the object is held |
 | Reference grasp kept during the lift | - | 4 | per full level, lift rows |
 
 - The finger path length goes around the object. It comes from a learned field over the whole hand (`guidance/hand_rope.py`) plus
@@ -126,7 +148,8 @@ part.
   reference contact is held for 0.2 s and survives losses of up to 1 s.
 - The contact hold is a level, not a record: losing contact takes its payment back. The finger terms also become
   two-way once the hand has been inside the final bands.
-- If the lifted object drops back by 2.5 cm or more, the height payment above its new height is taken back.
+- If the object's position error grows by 2.5 cm from its best value, or its rotation error by 12.5 deg, the payment for what
+  was lost is taken back, for each of the two on its own.
 - `table_region_level` pays up to 0.015 per control step while the object is supported near the middle of the table, in
   rows A and B. It falls to half at 19.5 cm in x and 29 cm in y from the centre.
 
@@ -161,8 +184,8 @@ Source: `mdp/terminations.py`, `safety/out_of_bounds.py`, `safety/object_safety.
 
 | Ending | Condition |
 | --- | --- |
-| `success` | Row 12 confirmed |
-| `time_out` | 15 s |
+| `success` | Row 12 confirmed at the last goal |
+| `time_out` | 15 s before the first goal is reached, 3 s after the latest one |
 | `hand_table_overload`, `hand_object_overload` | Smoothed total contact force of the hand and arm on the table, or on the object, of 100 N or more |
 | `object_out_of_bounds` | Object centre more than 5 mm below the table top, or outside x -0.45 to 0.50 m, y -0.55 to 0.55 m |
 | `solver_fault` | The physics solver failed in this environment; the episode is discarded |
@@ -182,9 +205,11 @@ below.
 | --- | --- | --- |
 | `policy` | 192 | See the next table |
 | `feedforward_command` | 22 | Held feed-forward of each hand joint |
-| `lift_command` | 1 | Remaining height of the object's surface centroid to the commanded height |
+| `object_goal` | 18 | What is left to the goal pose of the object: the way (3) and the turn (6) of the object in the axes of the robot base, then those of the palm to the target grasp at the goal, in its own axes. All 0 at the goal |
 | `object_shape` | 30 | Frozen shape code (26) and object size (4) |
-| `hand_object_geometry` | 126 after attention | 18 hand keypoints attend to 24 object surface tokens each |
+| `fingertip_error` | 40 | The way and the turn of each fingertip to its place in the target grasp, in the palm frame |
+| `hand_object_geometry` | 18 surface tokens | The hand keypoints now and the object's surface near each of them |
+| `target_hand_geometry` | 18 surface tokens | The same for the hand in the target grasp |
 | `hand_split` | 132 | Used only by the split head, see [Actions](#actions) |
 | `policy_block` | embedded to 32 | Index of the exploration block |
 
@@ -201,13 +226,17 @@ below.
 
 The critic also reads the simulated state without noise:
 
-- the `policy`, `lift_command` and geometry groups computed from the true state, and the columns of the actor's input that
+- the `policy`, `object_goal` and geometry groups computed from the true state, and the columns of the actor's input that
   differ from them;
 - ladder state, counts of the current rows and the gaps to the best-so-far records;
-- lift state: height, carried weight, slip, support by the table;
+- lift state: the object's two errors from its goal, now and when the way to it began, the goals still to come, carried
+  weight, slip, support by the table;
 - contact memory, forces relative to their limits, remaining time;
 - the drawn delays and biases of the sensing model;
 - the drawn physics: density, friction factors, pad stiffness.
+
+`target_hand_geometry` is the same for both. These inputs are five more tokens of the critic: what the actor reads, the errors
+of the sensing, the physics, the progress of the task, the gaps to the best so far.
 
 ### Sensing model
 
@@ -298,7 +327,7 @@ Source: `env_cfg.py`, `core/scene/`.
 | Arm joint friction | 0 to 1.2 N m (joints 1 to 4), 0 to 0.8 N m (joints 5 to 7) | per environment |
 | Fingertip pad stiffness | factor 0.5 to 2, log-uniform | per environment |
 | Table height | -1 to 1 cm | per episode |
-| Commanded height | 0.25 to 0.35 m | per episode |
+| Goal pose of the object | see [Goal pose](#goal-pose) | per goal |
 
 The sensing model above is part of the randomisation. Playback uses the nominal physics and keeps the sensing model.
 
@@ -320,19 +349,22 @@ Source: `runner_cfg.py`, `core/rl/`.
 
 | Setting | Value |
 | --- | --- |
-| Actor and critic | separate; attention module, LSTM with 1024 units, MLP 1024-1024-512-512, ELU |
-| Attention | 64 wide, 4 heads, output 126 |
-| Input normalisation | running mean and variance |
+| Actor and critic | separate networks: tokens, 2 Transformer layers, a memory for each token, 2 Transformer layers, output blocks |
+| Tokens | 256 wide: one for each finger, the palm, the arm, the object's pose, its shape, the target grasp and the object's goal; the critic has five more (`core/rl/model/entity_tokens.py`) |
+| Surface tokens | 36, which every Transformer layer reads: near 18 points of the hand now and of the hand in the target grasp, from the surface points and the frozen shape encoder's local features (`core/rl/model/surface_tokens.py`) |
+| Memory | one LSTM with 256 units for each token. A token goes on as `x + a W3(SiLU(W1 z) * W2 z)` with `z = [norm(x), LSTM(norm(x))]` and a learned `a` that starts at 0.1 |
+| Output blocks | gated residual blocks, 1024 wide (`core/rl/model/heads.py`) |
+| Input normalisation | running mean and variance; the goal of the object and the columns that only some rows use enter as they are |
 | Value normalisation | the critic learns returns normalised by their running mean and variance (`core/rl/value_normalization.py`) |
 | Initial action standard deviation | 0.6 |
 | Steps per environment and update | 16 (also the LSTM's backpropagation length) |
-| Epochs / minibatches | 2 / 4 |
+| Epochs / minibatches | 2 / 4. Each minibatch is computed in `agent.micro_batches` = 4 parts with accumulated gradients: the same gradient in less memory |
 | Discount / GAE lambda | 0.998 / 0.95 |
 | Clip range / gradient norm | 0.2 / 1.0 |
 | Critic learning rate | 3e-4, fixed |
 | Actor learning rate | starts at 1e-4, within 1e-6 to 1e-2; follows the mean KL of an epoch (threshold 0.016) |
 | Bounds loss | 1e-4 on action means beyond 1.1, 1e-3 on commands that the controller discards |
-| Weight decay | proportional to the squared learning rate, factor 0.04, on the LSTM matrices, the hidden layers of the MLP and the last layer of the attention module, for actor and critic (`agent.*_square_decay`) |
+| Weight decay | proportional to the squared learning rate, on the LSTM matrices and the hidden layers of the output blocks (factor 0.04 for the actor, 0.08 for the critic) and on the layer that joins the tokens for the output blocks (0.04) (`agent.*_square_decay`); optional, off by default, on all other matrices of the tokens and the Transformer (`agent.actor_token_square_decay`, `agent.critic_token_square_decay`) |
 
 **Exploration blocks (SAPG).** The environments are split into four equal blocks. All blocks share the networks and differ in
 a learned block embedding and in their entropy coefficients. Each block trains on its own samples. Playback uses the last

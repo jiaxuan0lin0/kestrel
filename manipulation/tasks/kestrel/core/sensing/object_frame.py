@@ -12,7 +12,9 @@ a frame of its own, drawn at the reset with the other sensing draws (sensor_mode
 
 Everything the policy reads in the object's frame passes through :class:`ObjectFrames`: the object's pose (then expressed in the
 palm and in the robot base), the target palm pose in the object frame and the shape input. The task itself - physics, rewards,
-errors, terminations, the target tables, the surface points near the fingers - keeps the recorded frame of the mesh.
+errors, terminations, the target tables, the surface points near the fingers - keeps the recorded frame of the mesh. The
+object's goal pose passes through ``frame_pose`` too (task/mdp/object_goal.py), with the same frame as the pose: at the goal
+the two agree.
 
 With the rotation Q of the frame and its origin o in the recorded frame, a recorded pose (p, R) of the object becomes
 (p + R o, R Q^T), and a pose (t, S) given in the recorded object frame becomes (Q (t - o), Q S): the product of the two, the
@@ -40,14 +42,22 @@ def _origin(slot: int, n: int, offset: wp.array(dtype=wp.vec3), centroid: wp.arr
     return centroid[slot] + radius[slot] * offset[n]
 
 
+@wp.func
+def frame_pose(pose: wp.array2d(dtype=float), n: int, slots: wp.array(dtype=wp.int32), frame: wp.array(dtype=wp.int32),
+               offset: wp.array(dtype=wp.vec3), centroid: wp.array(dtype=wp.vec3), radius: wp.array(dtype=float),
+               rotations: wp.array(dtype=wp.quat)):
+    """The pose ``pose[n]`` of the object's recorded frame as the pose of its episode's frame (position, quaternion)."""
+    turn = wp.quat(pose[n, 3], pose[n, 4], pose[n, 5], pose[n, 6])
+    p = wp.vec3(pose[n, 0], pose[n, 1], pose[n, 2]) + wp.quat_rotate(turn, _origin(slots[n], n, offset, centroid, radius))
+    return p, turn * wp.quat_inverse(rotations[frame[n]])
+
+
 @wp.kernel
 def _object_pose(pose: wp.array2d(dtype=float), slots: wp.array(dtype=wp.int32), frame: wp.array(dtype=wp.int32),
                  offset: wp.array(dtype=wp.vec3), centroid: wp.array(dtype=wp.vec3), radius: wp.array(dtype=float),
                  rotations: wp.array(dtype=wp.quat), out: wp.array2d(dtype=float)):
     n = wp.tid()
-    turn = wp.quat(pose[n, 3], pose[n, 4], pose[n, 5], pose[n, 6])
-    p = wp.vec3(pose[n, 0], pose[n, 1], pose[n, 2]) + wp.quat_rotate(turn, _origin(slots[n], n, offset, centroid, radius))
-    q = turn * wp.quat_inverse(rotations[frame[n]])
+    p, q = frame_pose(pose, n, slots, frame, offset, centroid, radius, rotations)
     for k in range(3):
         out[n, k] = p[k]
     for k in range(4):
@@ -112,7 +122,8 @@ class ObjectFrames:
         """K, the frames an episode is drawn from."""
         return self.table.frames
 
-    def _frame(self) -> tuple:
+    def arguments(self) -> tuple:
+        """The kernel arguments of ``frame_pose`` after the pose and the environment."""
         sensors, table = self._sensors, self.table
         return (self._slots, sensors.object_frame, sensors.object_origin_offset, table.centroid_m, table.radius_m,
                 self._rotations)
@@ -120,12 +131,12 @@ class ObjectFrames:
     def object_pose(self, pose_w: torch.Tensor, measured: bool) -> torch.Tensor:
         """(N, 7) the recorded world poses ``pose_w`` (N, 7) of the objects as poses of their episode's frames."""
         out = self._poses[measured]
-        self._launch[_object_pose](len(out), (pose_w, *self._frame(), out))
+        self._launch[_object_pose](len(out), (pose_w, *self.arguments(), out))
         return out
 
     def pose_in_object(self, position: torch.Tensor, quaternion: torch.Tensor) -> torch.Tensor:
         """(N, 7) poses given in the objects' recorded frames, (N, 3) and (N, 4), in their episode's frames."""
-        self._launch[_pose_in_object](len(self._target), (position, quaternion, *self._frame(), self._target))
+        self._launch[_pose_in_object](len(self._target), (position, quaternion, *self.arguments(), self._target))
         return self._target
 
     def shape_input(self) -> torch.Tensor:

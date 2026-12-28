@@ -147,6 +147,21 @@ def apply_hand_feedforward_observation_groups(train_cfg: dict, state) -> None:
         groups[role] = names
 
 
+def apply_fingertip_error_group(train_cfg: dict, observations) -> None:
+    """The actor reads the environment's ``fingertip_error`` group where there is one: before its hand-object snapshot, the
+    last fused group, and through the running normalizer like its other inputs that are live from the first step."""
+    from ..mdp.hand_object_geometry import HAND_OBJECT_GEOMETRY_KEY
+    from ..mdp.observations import FINGERTIP_ERROR_KEY
+
+    if observations.fingertip_error is None:
+        return
+    names = [name for name in train_cfg["obs_groups"]["actor"] if name != FINGERTIP_ERROR_KEY]
+    names.insert(names.index(HAND_OBJECT_GEOMETRY_KEY), FINGERTIP_ERROR_KEY)
+    train_cfg["obs_groups"]["actor"] = names
+    actor = train_cfg["actor"]
+    actor["normalized_columns"] = {**actor["normalized_columns"], FINGERTIP_ERROR_KEY: [[0, None]]}
+
+
 # The rest pose is each target's (TargetSet schema 4; the targets entry's content digests carry it), not the object's.
 DATASET_OBJECTS_KIND = "dataset_objects_target_rest_pose_yaw_spawn_clearance_hull_clearance_rest_up_twist"
 
@@ -404,9 +419,7 @@ def latent_layout(model, groups: list[str], columns: Mapping[str, tuple[str, ...
         if spec.normalization == "attention":
             # The attention module's outputs in the group's place; its snapshot columns are the module's input.
             block["columns"] = [f"attention_{index:03d}" for index in range(spec.end - spec.start)]
-            block["encoder"] = model.hand_object_attention_config["kind"]
-            block["encoder_config"] = dict(model.hand_object_attention_config)
-            block["encoder_input_columns"] = len(columns[group])
+            block.update(_surface_encoder(model, columns))
         elif spec.normalization == "policy":
             block["normalization"] = labels["policy"]
         elif group == "feedforward_command":
@@ -432,6 +445,17 @@ def latent_layout(model, groups: list[str], columns: Mapping[str, tuple[str, ...
     return layout
 
 
+def _surface_encoder(model, columns) -> dict:
+    """The model's own modules that read its hand-object snapshot group: the attention or the surface tokens, and the entity
+    tokens (entity_tokens.py) that read these and the other fused columns."""
+    config = model.hand_object_attention_config if model.surface_tokens_config is None else model.surface_tokens_config
+    encoder = {"encoder": config["kind"], "encoder_config": dict(config),
+               "encoder_input_columns": len(columns[model.attention_group])}
+    if model.entity_tokens_config is not None:
+        encoder["entity_tokens"] = dict(model.entity_tokens_config)
+    return encoder
+
+
 def _policy_block_embedding(model) -> dict:
     return {"block": "policy_block_embedding", "width": model.policy_block_embedding_dim,
             "encoder": f"learned_table_{model.policy_blocks}_blocks"}
@@ -439,11 +463,18 @@ def _policy_block_embedding(model) -> dict:
 
 def head_layout(model, columns: Mapping[str, tuple[str, ...]]) -> list[dict]:
     """A recurrent model's head input columns: the recurrent output, with recurrent_inputs_to_heads the recurrence's input (the
-    columns of latent_layout, in their order), the bypass groups, the policy block embedding."""
-    layout = [{"block": "recurrent_output", "width": model.recurrent_hidden_size,
-               "encoder": "lstm_h_t" if model.recurrent_output_norm is None else "layer_norm(lstm_h_t)"}]
-    if model.recurrent_inputs_to_heads:
-        layout.append({"block": "recurrent_input", "width": model.lstm.input_size, "encoder": "identity"})
+    columns of latent_layout, in their order), the bypass groups, the policy block embedding. With a memory per entity token the
+    tokens' output behind the memories, with every token's number of columns, takes the place of the first two."""
+    if model.memory_per_token:
+        from ..rl.model.entity_tokens import token_columns
+
+        layout = [{"block": "entity_tokens", "width": model.recurrent_output_dim, **_surface_encoder(model, columns),
+                   "tokens": {token: len(read) for token, read in token_columns(model).items()}}]
+    else:
+        layout = [{"block": "recurrent_output", "width": model.recurrent_hidden_size,
+                   "encoder": "lstm_h_t" if model.recurrent_output_norm is None else "layer_norm(lstm_h_t)"}]
+        if model.recurrent_inputs_to_heads:
+            layout.append({"block": "recurrent_input", "width": model.lstm.input_size, "encoder": "identity"})
     for group in model.recurrent_bypass_groups:
         layout.append({"block": group, "width": len(columns[group]), "columns": list(columns[group])})
     if getattr(model, "policy_block_group", None) is not None:
@@ -754,4 +785,4 @@ def contract_diff(saved: dict, live: dict, sources: Mapping[str, str], *, skip: 
 
 
 __all__ = ['ARM_ACTUATION_KIND', 'arm_actuation_contract', 'ACTION_DISTRIBUTION_CLASS', 'Built', 'CATALOG_ENTRIES',
-           'catalog_by_object', 'playback_catalog_diff', 'SELECTION_DIGESTS', 'CONTROL_RATE_KIND','apply_hand_feedforward_observation_groups', 'checkpoint_sha256', 'contract_diff', 'control_rate_contract', 'dataset_objects_contract', 'final_band_model_input_encodings', 'hand_control_cost_entries', 'hand_feedforward_contract', 'hand_feedforward_scales_contract', 'hand_object_ending_contract', 'hand_stops_contract', 'head_layout', 'latent_layout', 'random_open_hand_start', 'shared_contract', 'shared_goal_input_encodings', 'validate_action_configuration', 'validate_actor_distribution', 'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term']
+           'catalog_by_object', 'playback_catalog_diff', 'SELECTION_DIGESTS', 'CONTROL_RATE_KIND', 'apply_fingertip_error_group', 'apply_hand_feedforward_observation_groups', 'checkpoint_sha256', 'contract_diff', 'control_rate_contract', 'dataset_objects_contract', 'final_band_model_input_encodings', 'hand_control_cost_entries', 'hand_feedforward_contract', 'hand_feedforward_scales_contract', 'hand_object_ending_contract', 'hand_stops_contract', 'head_layout', 'latent_layout', 'random_open_hand_start', 'shared_contract', 'shared_goal_input_encodings', 'validate_action_configuration', 'validate_actor_distribution', 'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term']

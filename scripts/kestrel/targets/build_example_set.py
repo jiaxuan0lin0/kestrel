@@ -5,7 +5,7 @@ download (train/fetch_data.py --example). Every value is the published set's; on
         ddg_gd_lemon_poisson_000_s0.05 --grasps 2
 
 The set's directory holds everything: target_set.json, targets.npz, objects/ (USDs, point tokens, distance fields),
-shape/ (shape codes), object_geometry/ and derived/. A new example digest also goes into core/targets/defaults.py BASIC_DIGESTS,
+shape/ (shape codes and their encoder), object_geometry/ and derived/. A new example digest also goes into core/targets/defaults.py BASIC_DIGESTS,
 and its files into train/example_manifest.txt (train/fetch_data.py --example --write-manifest).
 Runs on the CPU.
 """
@@ -24,7 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-from manipulation.tasks.kestrel.core.data_root import DATA_ROOT, shape_table_path  # noqa: E402
+from manipulation.tasks.kestrel.core.data_root import (  # noqa: E402
+    DATA_ROOT, FROZEN_ENCODER_FILE, shape_table_path)
 from manipulation.tasks.kestrel.core.targets import defaults  # noqa: E402
 from manipulation.tasks.kestrel.core.targets.authored_mass import AUTHORED_MASS_ROOT  # noqa: E402
 from manipulation.tasks.kestrel.core.targets.derived_inputs import write_assembled_header  # noqa: E402
@@ -78,6 +79,8 @@ def write_objects(source: TargetSet, objects, keys, names, out: Path) -> None:
         write_stored_npz(out / "objects/point_token_table.npz",
                          {key: table[key] if key == "schema" else table[key][rows] for key in table.files})
     write_shape_table(shape_table_path(root), names, shape_table_path(out / "objects"))
+    shutil.copyfile(shape_table_path(root).with_name(FROZEN_ENCODER_FILE),
+                    shape_table_path(out / "objects").with_name(FROZEN_ENCODER_FILE))
     grids = map_stored_npz(root / "object_sdf_1p5mm.npz")
     rows = places(grids["object_slot"], objects)
     sizes = np.asarray(grids["shape"])[rows].prod(1)

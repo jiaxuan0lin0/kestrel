@@ -3,7 +3,8 @@ against the torch steps it replaced, bit for bit, over a random episode stream: 
 restorability, h), the supported run, the decided fallback, the paid milestone frame, the best slot (state, errors,
 score, h, milestone flag), the burn-in window adoption, the frame counter and the returned per-lane values - with
 non-finite states and errors, lanes that are inactive, resets and a terminal call whose non-recording lanes share the
-dummy slot."""
+dummy slot. The torch steps keep every column of a frame in their ring; the recorder's leaves the window's start memory out
+and copies it from the rollout boundaries' snapshots."""
 
 from __future__ import annotations
 
@@ -11,23 +12,28 @@ import pytest
 import torch
 
 from manipulation.tasks.kestrel.core.kernels.launch import KernelLaunch
+from manipulation.tasks.kestrel.task.pool import burn_in
 from manipulation.tasks.kestrel.task.pool.record_kernel import COPY_BEST, ERRORS, RECORD_FRAME
 from manipulation.tasks.kestrel.task.pool.runtime import ContinuationPool
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="the reduction order checked is CUDA's")
 
-N, ROWS, WIDTH, HOLD = 24, 14, 9, 3
-WINDOW = WIDTH - 1
-BOOKS = ("ring_states", "ring_errors", "ring_restorable", "ring_h", "record_frame", "record_run", "best_states",
+N, ROWS, WIDTH, HOLD = 24, 14, 13, 3
+FIRST_MEMORY, WINDOW = 4, WIDTH - 1                                  # the memory's columns between the state's and the window's
+RING = [*range(FIRST_MEMORY), WINDOW]
+K, CADENCE = 4, 4
+BOOKS = ("ring_errors", "ring_restorable", "ring_h", "record_frame", "record_run", "best_states",
          "best_errors", "best_score", "best_milestone", "best_h")
 
 
 class Codec:
-    """The codec's frame: per-environment state rows (some non-finite) and the tracker fields of a frame."""
+    """The codec's frame: per-environment state rows (some non-finite), the start memory of ``burn`` for the lanes
+    ``record_slot`` and the tracker fields of a frame."""
+    width = WIDTH
 
-    def __init__(self, device, generator):
-        self.device, self.generator = device, generator
-        self.captured_nonfinite = None
+    def __init__(self, device, generator, burn, record_slot):
+        self.device, self.generator, self.burn, self.record_slot = device, generator, burn, record_slot
+        self.captured_nonfinite, self.terminal = None, False
 
     def draw(self):
         g, d = self.generator, self.device
@@ -46,12 +52,17 @@ class Codec:
 
     def capture(self, ids, into=None):
         rows = self.state[ids]
+        rows[:, FIRST_MEMORY:WINDOW] = self.burn.frame_memory(self.record_slot[ids], self.terminal)[0]
         self.captured_nonfinite = (~torch.isfinite(rows)).sum(-1).to(torch.int32)
         if into is None:
             return rows
         ring, slots, counter, pages = into
-        ring[counter[slots] % pages, slots] = rows
+        ring[counter[slots] % pages, slots] = rows[:, RING]
         return None
+
+    def ring_memory(self):
+        now, past = (self.burn.frame_source(None, self.terminal, age)[2:4] for age in (0, HOLD))
+        return (FIRST_MEMORY, self.burn.snapshots, self.burn.episode_start, *now, *past)
 
     def frame_fields(self):
         return self.fields
@@ -70,9 +81,21 @@ class Codec:
         return packed[:, WINDOW].long()
 
 
+def _boundaries(device, lanes):
+    """The burn-in's rollout boundaries of ``lanes`` (burn_in.BurnIn without its inputs' history)."""
+    burn = object.__new__(burn_in.BurnIn)
+    burn.steps, burn.cadence, burn.hold, burn.lanes, burn.step, burn.boundary = K, CADENCE, HOLD, lanes, -1, 0
+    burn.boundaries, burn.memory_width = -(-(K + CADENCE + HOLD) // CADENCE), WINDOW - FIRST_MEMORY
+    burn.snapshots = torch.zeros(burn.boundaries, ROWS + 1, burn.memory_width, device=device)
+    burn.snapshot_nonfinite = torch.zeros(burn.boundaries, ROWS + 1, dtype=torch.int32, device=device)
+    burn.snapshot_steps = [None] * burn.boundaries
+    burn.episode_start = torch.zeros(ROWS + 1, dtype=torch.long, device=device)
+    return burn
+
+
 class BurnIn:
-    def __init__(self, device):
-        self.episode_start = torch.randint(0, 50, (ROWS + 1,), device=device)
+    def __init__(self, device, episode_start):
+        self.episode_start = episode_start
         self.best_start = torch.zeros(ROWS + 1, dtype=torch.long, device=device)
         self.best_length = torch.zeros(ROWS + 1, dtype=torch.long, device=device)
 
@@ -88,7 +111,8 @@ class Recorder:
         z = lambda *shape, dtype=torch.float32: torch.zeros(*shape, dtype=dtype, device=device)  # noqa: E731
         ring = HOLD + 1
         self.state_codec, self.burn_in, self.endpoint_hold_steps = codec, burn_in, HOLD
-        self.ring_states, self.ring_errors = z(ring, ROWS + 1, WIDTH), z(ring, ROWS + 1, ERRORS)
+        self.ring_states, self.ring_errors = z(ring, ROWS + 1, len(RING)), z(ring, ROWS + 1, ERRORS)
+        self.frames = z(ring, ROWS + 1, WIDTH)                       # the torch steps' ring: every column
         self.ring_restorable, self.ring_h = z(ring, ROWS + 1, dtype=torch.bool), z(ring, ROWS + 1, dtype=torch.long)
         self.ring_nonfinite = z(ring, ROWS + 1, dtype=torch.int32)
         self.record_frame, self.record_run = z(ROWS + 1, dtype=torch.long), z(ROWS + 1, dtype=torch.long)
@@ -98,7 +122,8 @@ class Recorder:
         self._score_weights = torch.tensor(ContinuationPool.SCORE_WEIGHTS, device=device)
         self._score_position = score_position
         self._record_launch, self._copy_launch = KernelLaunch(RECORD_FRAME, device), KernelLaunch(COPY_BEST, device)
-        self._window_column = WINDOW
+        self._window_column = len(RING) - 1
+        self._ring_memory = codec.ring_memory
         self._windows = (burn_in.episode_start, burn_in.best_start, burn_in.best_length)
         self._frame_out = (z(N, dtype=torch.long), z(N, dtype=torch.long), z(N, dtype=torch.int32), z(N, ERRORS),
                            z(N, dtype=torch.bool), z(N), z(N, dtype=torch.bool))
@@ -106,7 +131,7 @@ class Recorder:
     def copy_from(self, other):
         for name in BOOKS:
             getattr(self, name).copy_(getattr(other, name))
-        for name in ("episode_start", "best_start", "best_length"):
+        for name in ("best_start", "best_length"):
             getattr(self.burn_in, name).copy_(getattr(other.burn_in, name))
 
 
@@ -124,7 +149,7 @@ def reference_record_frames(self, ids, slots, active, milestone):
     frame = self.record_frame[slots]
     ring = frame % (hold + 1)
     state = codec.capture(ids)
-    self.ring_states[ring, slots] = state
+    self.frames[ring, slots] = state
     errors = codec.errors(ids)
     self.ring_errors[ring, slots] = errors
     restorable = codec.restorable(ids)
@@ -135,7 +160,7 @@ def reference_record_frames(self, ids, slots, active, milestone):
     self.record_run[slots] = run
     decided = frame - hold
     past = decided.clamp_min(0) % (hold + 1)
-    candidate = self.ring_states[past, slots]
+    candidate = self.frames[past, slots]
     candidate_errors = self.ring_errors[past, slots]
     score = score_of(candidate_errors)
     better = (active & ~self.best_milestone[slots] & (decided >= 1) & (run > hold) & self.ring_restorable[past, slots]
@@ -166,17 +191,22 @@ def _bits(tensor):
 def test_record_frames_match_the_torch_steps(score_position):
     device = torch.device("cuda")
     generator = torch.Generator(device=device).manual_seed(11 + score_position)
-    codec = Codec(device, generator)
-    new = Recorder(device, codec, BurnIn(device), score_position)
-    old = Recorder(device, codec, BurnIn(device), score_position)
-    old.copy_from(new)
     record_ids = torch.arange(ROWS, device=device) + 3                  # envs 3..16 record (slots 0..13)
     record_slot = torch.full((N,), ROWS, device=device)
     record_slot[record_ids] = torch.arange(ROWS, device=device)
+    burn = _boundaries(device, record_ids)
+    codec = Codec(device, generator, burn, record_slot)
+    new = Recorder(device, codec, BurnIn(device, burn.episode_start), score_position)
+    old = Recorder(device, codec, BurnIn(device, burn.episode_start), score_position)
+    old.copy_from(new)
     hits = torch.zeros(3, dtype=torch.long, device=device)
-    for step in range(160):
+    # A control step each, and after every eighth the terminal frames of the lanes that end there, in the same step.
+    for step in range(320):
         codec.draw()
-        terminal = step % 9 == 8
+        codec.terminal = terminal = step % 9 == 8
+        if not terminal:
+            burn.begin_step([(torch.randn(1, N, (WINDOW - FIRST_MEMORY) // 2, device=device, generator=generator),) * 2],
+                            (burn.step + 1) % CADENCE == 0)
         if terminal:                                                 # a reset: recording and other lanes, the
             ids = torch.randperm(N, device=device, generator=generator)[:10]     # latter on the dummy slot
             slots = record_slot[ids]
@@ -195,11 +225,13 @@ def test_record_frames_match_the_torch_steps(score_position):
         for name in BOOKS:
             rows = (slice(None), slice(ROWS)) if name.startswith("ring") else slice(ROWS)
             assert torch.equal(_bits(getattr(new, name)[rows]), _bits(getattr(old, name)[rows])), (step, name)
+        assert torch.equal(_bits(new.ring_states[:, :ROWS]), _bits(old.frames[:, :ROWS][..., RING])), step
         for name in ("best_start", "best_length"):
             assert torch.equal(getattr(new.burn_in, name), getattr(old.burn_in, name)), (step, name)
         hits += torch.stack((expected[2].sum(), expected[5].sum(), (~expected[4]).sum()))
         if terminal:                                                 # the reset's recorder rows
             done = slots[slots < ROWS]
+            burn.episode_start[done] = burn.step + 1
             for recorder in (new, old):
                 recorder.record_frame[done] = 0
                 recorder.record_run[done] = 0
@@ -207,6 +239,7 @@ def test_record_frames_match_the_torch_steps(score_position):
                 recorder.best_milestone[done] = False
     paid, better, rejected = hits.tolist()
     assert paid > 20 and better > 20 and rejected > 20, hits.tolist()
+    assert float((new.best_states[:ROWS, FIRST_MEMORY:WINDOW] != 0).float().mean()) > 0.3
 
 
 def _reference_finish(b, ids, ring, terminal_errors, terminal_score, admissible, retained_of):
@@ -225,7 +258,7 @@ def _reference_finish(b, ids, ring, terminal_errors, terminal_score, admissible,
     terminal = b.ring_states[ring, slots]
     terminal_ok = b.ring_restorable[ring, slots] & admissible & (b.record_frame[slots] > 1)
     target = b.goal[ids]
-    milestone = (b.step_fresh_paid[ids] > 0) & (b.h[ids] <= b.final_hold_row) & ~b.step_failed[ids]
+    milestone = (b.step_fresh_paid[ids] > 0) & (b.h[ids] - b.step_h_delta[ids] < b.final_hold_row) & ~b.step_failed[ids]
     b.audit[:, 2].index_add_(0, b.band[ids] - 1, (ready & milestone & b.lifted_off[ids]).to(torch.float64))
     terminal_frame = ready & allowed & milestone & terminal_ok & (b.ended_target[ids] == target)
     states = torch.where(terminal_frame[:, None], terminal, b.best_states[slots])
@@ -273,6 +306,7 @@ def test_finish_kernels_match_the_torch_steps():
     mix = torch.tensor(np.array([0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB133111EB], dtype=np.uint64)
                        .view(np.int64), device=device)
     inverse = float(np.float32(1.0) / np.float32(0.0001))
+    no_memory = torch.zeros(1, 1, 1, device=device)
     launch = {kernel: KernelLaunch(kernel, device) for kernel in (FINISH_PRE, FINISH_FRAME, FINISH_STATES,
                                                                   COUNT_UNRETAINED)}
     checked = dict(terminal=0, fallback=0, unknown=0, faulted=0, failed=0, carried=0, unretained=0)
@@ -305,6 +339,7 @@ def test_finish_kernels_match_the_torch_steps():
             yields=integers(0, 5, labels, 2, 5), outcomes=integers(0, 5, labels, 2, 8),
             audit=integers(0, 5, rows, 3).double(), yield_width=5, outcome_width=8)
         b.ended_target = torch.where(chance(0.85, n), goal, goal + 1)
+        b.step_h_delta = torch.minimum(integers(0, 4, n), b.h)
         ids = torch.randperm(n, device=device, generator=g)[: 20 + trial]
         k = len(ids)
         ring = integers(0, pages, k)
@@ -332,11 +367,12 @@ def test_finish_kernels_match_the_torch_steps():
         launch[FINISH_FRAME](k, (
             ids, out["slots"], ring, terminal_errors, terminal_score, admissible, b.record_ready, b.record_frame,
             b.ring_restorable, b.ring_states, b.best_states, b.best_errors, b.best_score, b.best_h, b.best_milestone,
-            b.h, b.band, b.step_fresh_paid, b.step_failed, b.ended_target, b.ended_failed, b.lifted_off, b.lifted,
+            b.h, b.band, b.step_fresh_paid, b.step_h_delta, b.step_failed, b.ended_target, b.ended_failed, b.lifted_off, b.lifted,
             b.goal, b.fault, index._sorted_labels, index._sorted_slots, b.final_hold_row, rows, b.yields.view(-1),
             b.outcomes.view(-1), b.audit, 2, 5, 8, 1, 2, 7, 4, fingerprint_width, inverse, mix, *frame.values()))
         states = torch.empty(k, width, device=device)
-        launch[FINISH_STATES]((k, width), (frame["terminal"], ring, out["slots"], b.ring_states, b.best_states, states))
+        launch[FINISH_STATES]((k, width), (frame["terminal"], ring, out["slots"], b.ring_states, width, no_memory, b.goal, -1, 0,
+                                           b.best_states, states))
         launch[COUNT_UNRETAINED](k, (frame["target"], frame["failed"], retained, index._sorted_labels,
                                      index._sorted_slots, b.outcomes.view(-1), 2, 8, 5))
         produced = {**out, **frame, "states": states}

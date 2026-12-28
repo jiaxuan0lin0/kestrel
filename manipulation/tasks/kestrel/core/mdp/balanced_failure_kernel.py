@@ -1,8 +1,9 @@
 """The balanced failure tail's per-step ladder bookkeeping as one Warp kernel (core/mdp/balanced_failure.py).
 
 Per environment and control step (after the termination terms; the ladder's end-of-step snapshot ``tracker.ladder`` is
-this step's): the first step of the episode with a paid row is latched; an ending episode (``done``; every environment
-is a training lane of its SAPG ``block``) that failed adds its tail and its latched rate to its own environment's row
+this step's): the first step of the episode with a paid row is latched; an episode settled at this step (``done``: it ended
+on the way to its first goal, or reached that goal and the next one is due; every environment is a training lane of its SAPG
+``block``) that failed adds its tail and its latched rate to its own environment's row
 (no atomics: summed per block once per update); one of a native hover start adds 1 to the columns of its block's
 start-update cohort (TailColumns: the layout's K rows). The cohort counts are integers in float32: exact
 and order-free under atomic adds up to 2^24 per entry.

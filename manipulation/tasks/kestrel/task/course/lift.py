@@ -1,37 +1,33 @@
-"""The lift of Kestrel: the object's height target, its height error on every row, the per-tick qualification of
-the lift rows 11 ... 11.8 and 12 of the ladder (ladder.py; their cumulative counts are the ladder's) and the set-down edge
-that releases the slip's reference.
+"""The lift of Kestrel: the object's goal pose, its position and rotation errors from it on every row, the per-tick
+qualification of the lift rows 11 ... 11.8 and 12 of the ladder (ladder.py; their cumulative counts are the ladder's) and the
+set-down edge that releases the slip's reference.
 
 The rules (2026-11-22, user: "把高度这个引导从最开始就纳入，这样可能还反而省掉从stage11到stage13"; "也就是我们在前期有高度势函数的引导，但是我们
 不把高度举到什么位置作为门槛要求。stage12才做硬性要求"; "问题是有可能他举起的时候不对在空中调整对了，我们之前是假设只能在桌面调整"; since 11-28
 the final lift rule set, logs/analysis/flip_review_20261128/LIFT_SUPPORT.md section 0: "lift 的成功只看抓取把物体中心举到目标
 高度并保持住；桌面可以托着物体，掉回桌面不结束回合，重新举就行"):
 
-* The object's height z_obj: the simulated world z of the centroid of its surface (task_state.lift_object_height_m, the
-  one place that defines it, state/centroid_height.py; the user 12-25, until then its recorded origin's; PLAN_D addendum
-  B, user 11-26: not the lowest point), without the origin error of the episode's policy frame. It does not depend on
-  the axes or the origin a mesh was made in.
-* The lift command H (``step_rise``) ~ U(ladder.LIFT_TARGET_HEIGHT_RANGE_M, 25-35 cm), the target's height above the
-  robot base, drawn once at every native episode start (draw_rise; user 11-20: "比如要抬起5cm，这个5肯定从一开始输入吧，不可能
-  中途切换的啊"); a restore keeps the stored episode's, a row switch never redraws it.
-* The target T (``height_target``, world z [m]; the rules', the critic's and the actor's): the episode's robot base z
-  (the table-height draw's shifted base, task_state.robot_base_height_m) + H, bound at every start (bind_targets; the
-  user 11-30: "用基座高度这样相对固定", "为什么不 T = 基座 + U(20, 35) cm") and fixed for the episode. The control boundary
-  that confirms B10 (the final hold; the ladder event, ladder_kernel / task_state._ladder_step_reference: h reaches the
-  final-hold row from below, no failure) starts the lift (start_lift): the rise T - z_obj of the centroid's TRUE
-  height then (``c_rise``, the height record's normaliser) and the palm orientation then (the tilt log's reference),
-  kept for the episode. Until 12-02 the lift permission C - the first control boundary whose C0 window (0.2 s at the
-  final bands with reference possession, the direction condition and the same-side rule R) qualified at row 11 -
-  stored them and paid a certificate (7.5); the user 12-02 removed C, C0, P and the certificate ("看看还有没有哪里有C0、
-  方向条件、同侧规则，有的话都给我删掉"). Until 11-30 T = z_obj(C) + dH. The actor reads T minus the height of the origin of
-  the object pose it is given (observations.LiftCommand: the estimator's pose at the centroid with the episode's origin
-  error), the critic's copy T minus the simulated centroid's; the windows and the height record judge the latter
-  against the same T.
-* The height error |z_obj - T| (``height_error``, every tick, NaN propagating): the best-so-far quantity
-  ``object_height_error`` |z - T| / (T - z(B10)) at best_progress.HEIGHT_PROGRESS_TOTAL (15 per full rise) from B10's
-  confirmation (its first value there unpaid), frozen while not held, with its hold-break claw-back (best_progress.py;
-  experiment 2's height guidance, normalised). link8's rise over z_grasp (``grasp_height``, link8's height at the
-  reference grasp on the table; ``rise``, ``best_rise``) is a diagnostic.
+* The goal (``goal_pose``: position and orientation of the object in the frame of the robot base; the user 12-27: "要不我们直接
+  把举起高度改成SE3位姿得了", until then a height above the base alone, 25-35 cm): drawn once at every native episode start
+  (goal_pose.py; user 11-20: "比如要抬起5cm，这个5肯定从一开始输入吧，不可能中途切换的啊"); a restore keeps the stored episode's, a
+  row switch never redraws it. Where the object has reached it and goals are left, the next one takes its place
+  (next_goal.py). Its world copy (``goal_pose_w``; the rules', the critic's and the actor's) is bound at every
+  start from the episode's robot base, whose height the table-height draw shifts (goal_pose.GoalBinding), and written with
+  every later goal; ``goal_tilt_rad`` and ``start_distance`` describe the episode's first goal for the log.
+* The two errors (``goal_error``, every tick, NaN propagating): the way p [m] of the centroid of the object's surface to its
+  place at the goal and the angle r [rad] of the turn left (state/goal_distance.py, the one place that defines them), of
+  the simulated pose without the origin error of the episode's policy frame. The control boundary that confirms B10 (the
+  final hold; the ladder event, ladder_kernel / task_state._ladder_step_reference: h reaches the final-hold row or, over
+  the lift rows its pose already meets, a row above it from below, no failure) starts the lift: once per episode the palm
+  orientation then (the tilt log's reference) and the time (start_lift), and the records of the way to the goal
+  (start_goal, and again with every later goal: next_goal.py): both errors then (``goal_start_error``,
+  the critic's), the interval's runs and, on ``goal_started``, the progress record's. The actor and the critic read what is
+  left to the goal as vectors (mdp/object_goal.py), the critic also p and r and their values at the start
+  (CRITIC_COLUMNS).
+* The progress record: the best-so-far quantities ``object_goal_position`` (p, 75 per m) and ``object_goal_rotation`` (r, 8
+  per rad), ladder B's palm rates, each on its own from B10's confirmation (its first value there unpaid), frozen while not
+  held, with its own hold-break claw-back (best_progress.py). link8's rise over z_grasp (``grasp_height``, link8's height at
+  the reference grasp on the table; ``rise``, ``best_rise``) is a diagnostic.
 * Carried (every row): the object off the table - the existing contact-report threshold, Object/Table normal reaction
   <= 0.1 N (no literal zero contact) - and held by the hand (physical S2: any two fingers) through the carry window
   LIFT_CARRY_WINDOW_S. The hand side's (hand, arm, bracket) table contact is no condition of the carry (the user 11-26:
@@ -46,24 +42,25 @@ the final lift rule set, logs/analysis/flip_review_20261128/LIFT_SUPPORT.md sect
   force at most SET_DOWN_HAND_FORCE_N) on SET_DOWN_WINDOW_S of consecutive ticks (``rest_ticks``, saturating there)
   releases the slip's reference once per uninterrupted rest - the next observation at a lift row takes it again
   (slip). Nothing else happens on that edge: no row change, no charge. Only the object out of bounds (off the table),
-  the overloads and the 15 s time-out end an episode.
+  the overloads and the time-out end an episode.
 
 The lift rows (``active``: 11 ... 11.8 and 12 - B10 confirmed; ``strict`` at row 12; bound by task_state.bind_row,
 rebound where the row changes):
 
 * The per-tick qualification (the user 12-11, the cumulative lift hold; B3's airborne holds, the user 11-27): a physics
   tick from the one after B10's confirmation boundary qualifies the current row with the lift running, the hand side
-  off the table, z_obj within the row's height tolerance of T and the grasp at the row's palm and pad bands (the lift
-  rows 11 ... 11.8: 5.0, 4.3, 3.6, 2.9, 2.2 cm and the row's airborne palm and pad bands in the object frame,
-  task_state.lift_window_grasp_now; row 12: LIFT_HEIGHT_BAND_M, 1.5 cm, and the canonical final bands,
+  off the table, p AND r within the row's tolerances and the grasp at the row's palm and pad bands (the lift rows 11 ...
+  11.8: stages 1 .. 9 of the goal's ruler, ladder.goal_band, and the row's airborne palm and pad bands in the object frame,
+  task_state.lift_window_grasp_now; row 12: the ruler's last stage, 2 cm and 10 deg, and the canonical final bands,
   final_grasp_now). No steadiness condition (the user 12-11 night: "都保持在里面了我想不到她还能怎么骗分" - within the
   tolerances is the hold, as in SimToolReal; until then the object's origin (until 12-11 the palm) within 1 cm of the run's
-  first frame over at most 0.2 s, which vetoed every in-band tick still rising toward T and every small in-hand
+  first frame over at most 0.2 s, which vetoed every in-band tick still moving toward the goal and every small in-hand
   adjustment: the same actor passed row 11.2 3-4x less often than under the palm's rule).
   ``hold_ticks`` counts the consecutive qualifying ticks; ``interval_hold`` - every tick of the control step qualified
   (hold_ticks >= control_ticks) - is what the ladder reads at the boundary: a qualifying interval adds one to the
   current row's episode count, which is never reset by a break; the 12th passes the row (row 12: the final success;
-  ladder.advance_reference, LadderState.pay_holds). No contact condition (the user 12-02: until then physical S2 and
+  ladder.advance_reference, LadderState.pay_holds). ``goal_ticks`` / ``interval_goal`` count the same for p alone and for r
+  alone, for the log: which of the two holds a row back. No contact condition (the user 12-02: until then physical S2 and
   reference S2 with the direction condition at every tick); the pads' bands keep the hand on the grasp. The object may
   rest on the table with its other end (the user 11-28, LIFT_SUPPORT.md 0.4); no carried-weight share and no
   set-down veto. The rows pass one after the other (U12, the user 11-25), one row credited per interval.
@@ -84,29 +81,29 @@ A run restarts when its condition breaks; only a charged RETURN clears LIFTED; a
 drop onto the table nets -2 (DROP, then RETURN), a fall off the table edge -1 with the out-of-bounds ending's own price.
 The charges of the control step (``step_charge``, money: the reward term lift_return_drop_cost pays it at weight -1)
 and per episode the RETURNs and DROPs by phase (``events``: table returns, lift returns, table drops, lift drops; the
-lift phase is a lift row bound, ``active``). The lift rows' counts and the height claw-back are unchanged by it; this
+lift phase is a lift row bound, ``active``). The lift rows' counts and the progress claw-back are unchanged by it; this
 charge is on top. The critic reads LIFTED (CRITIC_COLUMNS ``lifted``); the continuation pool records no frame while it is set.
 
 The state lives in this object: it is reset at every reset and restore and is not a continuation-pool column (the pool
 records no frame from B10's confirmation, the first lift-off on or while LIFTED), so every count and the object
-ring start from fresh physics after a restore. The exceptions belong to the episode start, which runs before the tracker's reset: H and z_grasp (a restore
-keeps the stored episode's: pool/state_codec.py restore_lift_command, user 11-20) and the target bound
-from H and the episode's base height (bind_targets).
+ring start from fresh physics after a restore. The exceptions belong to the episode start, which runs before the tracker's
+reset: the goal and z_grasp (a restore keeps the stored episode's: pool/state_codec.py restore_lift_command, user 11-20) and
+the goal's world copy, tilt and p at the start (goal_pose.GoalBinding).
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 
 from manipulation.tensor_rows import fill_rows, row_index
 
-from .ladder import LIFT_TARGET_HEIGHT_RANGE_M, STRICT_HEIGHT_BAND_M
-from .tolerances import LIFT_FULL_RISE_M
+from .tolerances import GOAL_UNIT_M
 
-# Lift critic context columns (observations.LiftContext; raw but the H and remaining-height columns, runner_cfg): H /
-# LIFT_FULL_RISE_M (the column name kept from the rise dH of 11-28 .. 11-30); "object_remaining_over_full":
-# remaining_height_column, (T - z_obj) / LIFT_FULL_RISE_M of the
-# simulated height (0 where non-finite); the carried weight share; object off the table;
+# Lift critic context columns (observations.LiftContext; all raw): the object's position error from its goal when the lift
+# started (0 before it) and now (0 where non-finite), both over GOAL_UNIT_M, its rotation error then and now [rad], all of the
+# simulated pose; the carried weight share; object off the table;
 # "lift_row_count_fraction": the current ordinary lift row's (11 ... 11.8) episode count over its 12 intervals (0
 # elsewhere), "strict_row_count_fraction": row 12's (0 elsewhere) - the counts pay, which the row alone does not tell the
 # critic (the user 12-11; until then the consecutive window runs and the put-back's run); "slip_over_scale": the
@@ -114,10 +111,12 @@ from .tolerances import LIFT_FULL_RISE_M
 # task_state.lift_slip_m). The rows themselves (the current one and the highest reached) are the critic's
 # ladder_context. Until 12-02 also C and P's verification progress (removed with them); until 11-28 the load record and
 # its ring's minimum. "lifted": the return / drop charge's LIFTED latch (12-07; no run columns: object_off_table, the
-# critic context's hand/object force and the contact memory's possession show the live state).
-CRITIC_COLUMNS = ("episode_rise_over_full", "object_remaining_over_full", "carried_weight_share",
-                  "object_off_table", "lift_row_count_fraction", "strict_row_count_fraction", "slip_over_scale",
-                  "lifted")
+# critic context's hand/object force and the contact memory's possession show the live state). "goals_to_come_fraction": the
+# goals the episode has left after the present one over those after its first (ladder.LadderState.goals_to_come). Of a later
+# goal, "at the start" is where it was given (next_goal.py).
+CRITIC_COLUMNS = ("goal_position_at_start_over_unit", "goal_position_over_unit", "goal_rotation_at_start",
+                  "goal_rotation", "carried_weight_share", "object_off_table", "lift_row_count_fraction",
+                  "strict_row_count_fraction", "slip_over_scale", "lifted", "goals_to_come_fraction")
 # The set-down edge (the user 12-11; the put-back's detector of 11-28, LIFT_SUPPORT.md 0.5): after B10's confirmation the
 # object on the table (its reaction above the contact threshold, 0.1 N) and every hand body's object force at most this
 # [N] on every tick of the window [s].
@@ -125,9 +124,6 @@ SET_DOWN_HAND_FORCE_N = 0.1
 SET_DOWN_WINDOW_S = 0.05
 # The slip column's scale [m] (the drop rule (b)'s 3 cm was a termination until 11-28; the slip is a critic input now).
 SLIP_SCALE_M = 0.03
-# Row 12's band [m] around the height target of the object's surface centroid (user 11-10: stop at the height, not "at least"; 1.5 cm
-# since 11-28).
-LIFT_HEIGHT_BAND_M = STRICT_HEIGHT_BAND_M
 # The return / drop charge (12-07): its runs' window [s] (12 ticks at 240 Hz) and the robot contact's force [N] (a hand
 # body's object force or the summed arm / bracket object force above it).
 LIFT_EVENT_WINDOW_S = 0.05
@@ -138,17 +134,13 @@ EVENT_COLUMNS = ("returns_table", "returns_lift", "drops_table", "drops_lift")
 # step (12 physics ticks) until the 60 Hz line (2026-11-15), which made it a duration: at 60 Hz a control step is 4
 # ticks.
 LIFT_CARRY_WINDOW_S = 0.05
-# The tensors that belong to the episode start (task_state.start_ladder, the reset's grasp height, the restore's lift
-# command), which runs before the tracker's reset: LiftState.reset keeps them.
-_START_FIELDS = ("active", "strict", "step_rise", "grasp_height", "height_target")
-
-
-def remaining_height_column(target: torch.Tensor, object_height: torch.Tensor) -> torch.Tensor:
-    """(T - z_obj) / LIFT_FULL_RISE_M, 0 where not finite: the actor's lift command
-    (its noisy z_obj; observations.LiftCommand) and the critic's columns (the simulated z_obj). ``target`` and
-    ``object_height`` (N,) world z [m]; the torch reference of lift_kernel._lift_command."""
-    remaining = (target - object_height.to(target.dtype)) / LIFT_FULL_RISE_M
-    return torch.where(torch.isfinite(remaining), remaining, torch.zeros_like(remaining))
+# The tensors that belong to the episode start (task_state.start_ladder, the reset's grasp height and goal, the restore's
+# lift command), which runs before the tracker's reset: LiftState.reset keeps them.
+_START_FIELDS = ("active", "strict", "grasp_height", "goal_pose", "goal_pose_w", "goal_tilt_rad", "start_distance")
+# The goal log's tilt classes (name, up to [rad]) and the position error at the start [m] that parts the episodes into two
+# halves (the median of the drawn goals: 5 % are nearer than 17 cm, 5 % farther than 53 cm).
+GOAL_TILT_CLASSES = (("0_30deg", math.radians(30.0)), ("30_60deg", math.radians(60.0)), ("60_90deg", math.inf))
+START_DISTANCE_SPLIT_M = 0.35
 
 
 class LiftState:
@@ -178,19 +170,25 @@ class LiftState:
         flags = torch.zeros(num_envs, dtype=torch.bool, device=device)
         counts = torch.zeros(num_envs, dtype=torch.long, device=device)
         # The current row's flags (task_state.bind_row): the lift rows 11 ... 11.8 and 12 (B10 confirmed: the
-        # qualification and the set-down edge apply), row 12 (at the final bands). The episode's lift command H [m]
-        # (draw_rise: T's height above the robot base) and link8's grasp height z_grasp above the base [m] (the reset's,
-        # reset.KestrelReset; the rise diagnostics).
+        # qualification and the set-down edge apply), row 12 (at the final bands). link8's grasp height z_grasp above the
+        # base [m] (the reset's, reset.KestrelReset; the rise diagnostics).
         self.active = flags.clone()
         self.strict = flags.clone()
-        self.step_rise = zeros.clone()
         self.grasp_height = zeros.clone()
-        # The target T (world z [m]; bind_targets: the base + H): the rules', the critic's and the actor's; the rise
-        # T - z_obj(B10) [m] at B10's confirmation (start_lift; the height record's normaliser; 0 before it).
-        self.height_target = zeros.clone()
-        self.c_rise = zeros.clone()
-        # |z_obj - T| [m] of the latest tick (NaN propagates): the ended episode's metric.
-        self.height_error = zeros.clone()
+        # The goal pose of the object (position, xyzw) in the frame of the robot base (goal_pose.GoalSampler, or the
+        # restored episode's) and in the world, its tilt from the resting orientation [rad] and the object's position error
+        # from it at the start [m] (goal_pose.GoalBinding).
+        self.goal_pose = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], device=device).repeat(num_envs, 1)
+        self.goal_pose_w = self.goal_pose.clone()
+        self.goal_tilt_rad = zeros.clone()
+        self.start_distance = zeros.clone()
+        # The object's errors (p [m], r [rad]) from its goal at the latest tick (state/goal_distance.goal_errors; NaN
+        # propagates; the ended episode's metrics) and where the records of the way to the goal started (start_goal: B10's
+        # confirmation; 0 before it), and whether they started at the latest control boundary (best_progress.py starts its
+        # own there).
+        self.goal_error = torch.zeros(num_envs, 2, device=device)
+        self.goal_start_error = torch.zeros(num_envs, 2, device=device)
+        self.goal_started = flags.clone()
         # The set-down edge's run: consecutive ticks at a lift row (running) with the object on the table and no hand
         # force on it, saturating at set_down_window (the edge: the tick it reaches it).
         self.rest_ticks = counts.clone()
@@ -209,6 +207,9 @@ class LiftState:
         # last control_ticks of them - the control step - qualified (the ladder reads it at the boundary).
         self.hold_ticks = counts.clone()
         self.interval_hold = flags.clone()
+        # The same for each error alone (p, r): within the current row's tolerance, the lift running (the ladder's log).
+        self.goal_ticks = torch.zeros(num_envs, 2, dtype=torch.long, device=device)
+        self.interval_goal = torch.zeros(num_envs, 2, dtype=torch.bool, device=device)
         # Table support of every episode (the carry; the critic's context and the metrics).
         self.object_off_table = flags.clone()
         self.off_table_steps = counts.clone()
@@ -228,10 +229,11 @@ class LiftState:
         # Episode bookkeeping for the metrics [s]: the clock and B10's confirmation (start_lift).
         self.start_time_s = zeros.clone()
         self.time_s = zeros.clone()
-        # The active flag and the rise as of the last physics tick (the fused tick's copies; the ended episode's row is
-        # the ladder's snapshot).
+        # The active flag, the goal's tilt and the start distance as of the last physics tick (the fused tick's copies: the
+        # ended episode's, when the next one's are already bound; its row is the ladder's snapshot).
         self.episode_active = flags.clone()
-        self.episode_step_rise = zeros.clone()
+        self.episode_goal_tilt_rad = zeros.clone()
+        self.episode_start_distance = zeros.clone()
 
     def reset_rows(self) -> list:
         """The (buffer, value) row fills of a reset (the tracker's reset writes them in one launch): every tensor
@@ -276,34 +278,32 @@ class LiftState:
         self.lift_ticks.copy_(torch.where(~on_table & contact, self.lift_ticks + 1, zero))
         self.lifted.copy_((lifted & ~returned) | (self.lift_ticks >= self.event_ticks))
 
-    def draw_rise(self, env_ids) -> None:
-        """Draw the episodes' lift command H uniformly from LIFT_TARGET_HEIGHT_RANGE_M [m], once at each native episode
-        start (a restore keeps the stored episode's; row switches never redraw it)."""
-        rise = self.step_rise[env_ids]
-        low, high = LIFT_TARGET_HEIGHT_RANGE_M
-        self.step_rise[env_ids] = low + (high - low) * torch.rand(rise.shape, device=rise.device, dtype=rise.dtype)
-
-    def bind_targets(self, env_ids, base_height: torch.Tensor) -> None:
-        """Every episode start (native and restored): the target T = the robot base's world height ``base_height`` [m],
-        (len(env_ids),) (task_state.robot_base_height_m: the table-height draw's shifted base) + H, fixed for the
-        episode."""
-        self.height_target[env_ids] = base_height.to(self.height_target.dtype) + self.step_rise[env_ids]
-
-    def start_lift(self, started: torch.Tensor, object_height: torch.Tensor, base_quat: torch.Tensor) -> None:
-        """The control boundary that confirms B10 (``started`` (N,) bool: h reached the final-hold row from below at this
-        boundary without a failure; the ladder event's torch steps, ladder_kernel the same in its launch): the rise
-        T - z_obj of the surface centroid's true height ``object_height`` (N,) [m] (the height record's normaliser; its
-        first value there is B, unpaid: best_progress.py), the palm orientation ``base_quat`` (N, 4) (the tilt log's
-        reference) and the time, kept for the episode."""
-        height = object_height.to(self.height_target.dtype)
-        self.c_rise.copy_(torch.where(started, self.height_target - height, self.c_rise))
+    def start_lift(self, started: torch.Tensor, base_quat: torch.Tensor) -> None:
+        """The control boundary that confirms B10, once per episode (``started`` (N,) bool: h reached the final-hold row, or a
+        lift row its anchor passed, from below at this boundary without a failure; the ladder event's torch steps,
+        ladder_kernel the same in its launch): the palm orientation ``base_quat`` (N, 4) (the tilt log's reference) and the
+        time, kept for the episode."""
         self.reference_quat.copy_(torch.where(started[:, None], base_quat.to(self.reference_quat.dtype),
                                               self.reference_quat))
         self.start_time_s.copy_(torch.where(started, self.time_s, self.start_time_s))
 
+    def start_goal(self, started: torch.Tensor, goal_error: torch.Tensor) -> None:
+        """Every control boundary: the records of the way to the goal start in the environments ``started`` (N,) bool
+        (those whose lift starts; a later goal's start in its own launch, next_goal.py) from the object's errors
+        ``goal_error`` (N, 2) (p [m], r [rad]) there: ``goal_start_error``, the runs of the interval's verdicts and, by
+        ``goal_started`` at this step's evaluation, the progress records with their caps and clears
+        (best_progress.start_goal_records). lift_kernel.start_goal the same in a launch."""
+        self.goal_started.copy_(started)
+        rows = started[:, None]
+        self.goal_start_error.copy_(torch.where(rows, goal_error, self.goal_start_error))
+        self.hold_ticks.copy_(torch.where(started, 0, self.hold_ticks))
+        self.goal_ticks.copy_(torch.where(rows, 0, self.goal_ticks))
+        self.interval_hold &= ~started
+        self.interval_goal &= ~rows
+
     def update(self, *, final_grasp_held: torch.Tensor, window_grasp_held: torch.Tensor,
-               window_height_band: torch.Tensor, hand_off_table: torch.Tensor, possession: torch.Tensor,
-               running: torch.Tensor, base_height: torch.Tensor, object_height: torch.Tensor, base_quat: torch.Tensor,
+               window_goal_band: torch.Tensor, hand_off_table: torch.Tensor, possession: torch.Tensor,
+               running: torch.Tensor, base_height: torch.Tensor, goal_error: torch.Tensor, base_quat: torch.Tensor,
                object_table_contact: torch.Tensor, table_force_n: torch.Tensor,
                weight_n: torch.Tensor, hand_object_force_n: torch.Tensor, arm_object_force_n: torch.Tensor) -> None:
         """One physics tick.
@@ -313,16 +313,16 @@ class LiftState:
                 .final_grasp_now), (N,) bool.
             window_grasp_held: The grasp at the current lift row's airborne palm and pad bands (task_state
                 .lift_window_grasp_now: the lift rows 11 ... 11.8), (N,) bool.
-            window_height_band: The current lift row's height tolerance |z_obj - T| [m] (ladder.LadderRow.window_height_m:
-                5.0 ... 2.2 cm at 11 ... 11.8), (N,).
+            window_goal_band: The current row's tolerances on the object's errors from its goal (p [m], r [rad];
+                ladder.LadderRow.window_goal_position_m / window_goal_rotation_rad), (N, 2).
             hand_off_table: The hand side (hand, arm, bracket) off the table (its summed table force at most the
                 table allowance), (N,) bool.
             possession: Physical S2 now (the carry and the carried share), (N,) bool.
             running: No drop or overload latch, (N,) bool.
             base_height: The end effector's height above the robot base [m] (fr3_link8 over fr3_link0, simulated:
                 task_state.end_effector_height_m; the rise diagnostics), (N,).
-            object_height: The object's simulated world height z_obj [m], its surface centroid's
-                (task_state.lift_object_height_m: the height error and the rows' height tolerances), (N,).
+            goal_error: The simulated object's errors (p [m], r [rad]) from its goal
+                (state/goal_distance.goal_errors_reference), (N, 2).
             base_quat: The base's (palm link's) orientation, (N, 4).
             object_table_contact: The object's table reaction above its contact threshold, (N,) bool.
             table_force_n: The object's table reaction [N] (the carried share), (N,).
@@ -333,7 +333,8 @@ class LiftState:
                 return / drop charge's robot contact), (N,).
         """
         self.episode_active.copy_(self.active)
-        self.episode_step_rise.copy_(self.step_rise)
+        self.episode_goal_tilt_rad.copy_(self.goal_tilt_rad)
+        self.episode_start_distance.copy_(self.start_distance)
         self.time_s += self.physics_dt
         # Table support and the carry, every episode: the object off the table (the hand side may touch it).
         off_table = ~object_table_contact
@@ -345,7 +346,6 @@ class LiftState:
         self.carried_share.copy_(share)
         # The lift (B10 confirmed: a lift row bound) of a running episode.
         lifting = self.active & running
-        height = object_height.to(self.height_target.dtype)
         # The set-down edge: the run at a lift row, saturating at its window; the tick it reaches the window releases the
         # slip's reference (once per uninterrupted rest).
         resting = lifting & object_table_contact & (hand_object_force_n <= SET_DOWN_HAND_FORCE_N)
@@ -363,15 +363,16 @@ class LiftState:
         self.lifted_off |= carried_step
         rise = base_height.to(self.rise.dtype) - self.grasp_height
         self.rise.copy_(rise)
-        # The qualification (the module docstring): the current lift row's bands and height tolerance (row 12's the
-        # canonical final bands and LIFT_HEIGHT_BAND_M) and the hand side off the table; no steadiness (the user 12-11).
-        gap = self.height_target - height
-        self.height_error.copy_(gap.abs())
-        band = torch.where(self.strict, LIFT_HEIGHT_BAND_M, window_height_band)
+        # The qualification (the module docstring): the current lift row's bands (row 12's the canonical final ones), both
+        # its goal tolerances and the hand side off the table; no steadiness (the user 12-11).
+        self.goal_error.copy_(goal_error)
+        within = goal_error <= window_goal_band
         grasp = torch.where(self.strict, final_grasp_held, window_grasp_held)
-        qualified = lifting & hand_off_table & grasp & (gap.abs() <= band)
+        qualified = lifting & hand_off_table & grasp & within[:, 0] & within[:, 1]
         self.hold_ticks.copy_(torch.where(qualified, self.hold_ticks + 1, torch.zeros_like(self.hold_ticks)))
         self.interval_hold.copy_(self.hold_ticks >= self.control_ticks)
+        self.goal_ticks.copy_(torch.where(lifting[:, None] & within, self.goal_ticks + 1, torch.zeros_like(self.goal_ticks)))
+        self.interval_goal.copy_(self.goal_ticks >= self.control_ticks)
         # link8's best carried rise.
         self.best_rise.copy_(torch.maximum(self.best_rise, torch.where(carried_step, rise, torch.zeros_like(rise))))
         # The return / drop charge.
@@ -390,19 +391,21 @@ class LiftState:
         distance = (position - self.slip_reference).norm(dim=-1)
         return torch.where(lifting, distance, torch.zeros_like(distance))
 
-    def observation(self, object_height: torch.Tensor, slip_m: torch.Tensor, row_count: torch.Tensor) -> torch.Tensor:
-        """The critic's lift context (CRITIC_COLUMNS), (N, 8), at the object's simulated world height ``object_height``
-        [m], (N,) (task_state.lift_object_height_m), the slip ``slip_m`` [m], (N,) (slip) and the current lift row's
-        episode count ``row_count`` (N,) int64 (ladder.LadderState.lift_count; 0 off the lift rows); every column finite
-        for finite physics."""
-        dtype = self.height_target.dtype
-        remaining = remaining_height_column(self.height_target, object_height)
+    def observation(self, goal_error: torch.Tensor, slip_m: torch.Tensor, row_count: torch.Tensor,
+                    goals_to_come: torch.Tensor) -> torch.Tensor:
+        """The critic's lift context (CRITIC_COLUMNS), (N, 11), at the simulated object's errors ``goal_error`` (p [m], r
+        [rad]) from its goal, (N, 2) (task_state.object_goal_error), the slip ``slip_m`` [m], (N,) (slip), the current
+        lift row's episode count ``row_count`` (N,) int64 (ladder.LadderState.lift_count; 0 off the lift rows) and the share
+        ``goals_to_come`` (N,) (ladder.LadderState.goals_to_come); every column finite for finite physics."""
+        dtype = self.goal_start_error.dtype
+        left = torch.where(torch.isfinite(goal_error), goal_error, torch.zeros_like(goal_error))
         slip = slip_m.to(dtype) / SLIP_SCALE_M
         count = row_count.to(dtype) / self.hold_intervals
         zero = torch.zeros_like(count)
-        columns = (self.step_rise / LIFT_FULL_RISE_M, remaining, self.carried_share, self.object_off_table,
+        columns = (self.goal_start_error[:, 0] / GOAL_UNIT_M, left[:, 0] / GOAL_UNIT_M, self.goal_start_error[:, 1],
+                   left[:, 1], self.carried_share, self.object_off_table,
                    torch.where(self.active & ~self.strict, count, zero), torch.where(self.strict, count, zero),
-                   torch.where(torch.isfinite(slip), slip, torch.zeros_like(slip)), self.lifted)
+                   torch.where(torch.isfinite(slip), slip, torch.zeros_like(slip)), self.lifted, goals_to_come)
         return torch.stack([column.to(dtype) for column in columns], dim=-1)
 
 
@@ -438,6 +441,54 @@ class LiftEventLog:
         return {tag: [total, count] for tag, total in zip(self.TAGS, sums, strict=True)}
 
 
-__all__ = ["CRITIC_COLUMNS", "EVENT_COLUMNS", "LIFT_CARRY_WINDOW_S", "LIFT_EVENT_WINDOW_S", "LIFT_HEIGHT_BAND_M",
-           "ROBOT_CONTACT_FORCE_N", "SET_DOWN_HAND_FORCE_N",
-           "SET_DOWN_WINDOW_S", "SLIP_SCALE_M", "LiftEventLog", "LiftState", "remaining_height_column"]
+class GoalLog:
+    """Metrics/goal/ (log only), over the ended training episodes: the share that ended in the final success by the tilt of
+    their goal (GOAL_TILT_CLASSES) and by the object's position error from it at the start (below and above
+    START_DISTANCE_SPLIT_M), and of those that confirmed B10 the position error [cm] and the turn [deg] left at the end and
+    what the progress of either has paid (``progress``: best_progress.BestProgress.goal_paid).
+    Device sums and counts, [sum, count] pairs with the same tags every update, one host transfer per drain (pooled over the
+    ranks by the logger)."""
+
+    TAGS = (*(f"Metrics/goal/success_tilt_{name}" for name, _ in GOAL_TILT_CLASSES), "Metrics/goal/success_start_near",
+            "Metrics/goal/success_start_far", "Metrics/goal/position_at_end_cm", "Metrics/goal/rotation_at_end_deg",
+            "Metrics/goal/position_paid", "Metrics/goal/rotation_paid")
+
+    def __init__(self, lift: LiftState, ladder, progress) -> None:
+        self.lift, self.ladder, self.progress = lift, ladder, progress
+        # Per tag the sum and the count.
+        self.sums = torch.zeros(2, len(self.TAGS), dtype=torch.float64, device=lift.events.device)
+
+    def add(self, ids: torch.Tensor, weight: torch.Tensor | None = None) -> None:
+        """The ended episodes of ``ids``, before the lift's reset; ``weight`` (len(ids),) float64 1 for a counted
+        episode, 0 for one the solver fault ended (None: all counted); no host synchronization."""
+        lift = self.lift
+        tilt, start = lift.episode_goal_tilt_rad[ids], lift.episode_start_distance[ids]
+        below = [torch.zeros_like(tilt, dtype=torch.bool), *(tilt <= limit for _, limit in GOAL_TILT_CLASSES)]
+        near = start <= START_DISTANCE_SPLIT_M
+        success = self.ladder.ended_final[ids].to(torch.float64)
+        position, turn = lift.goal_error[ids].to(torch.float64).unbind(-1)
+        # Of the lifts (B10 confirmed); a state the simulation lost has no errors.
+        reached = ((self.ladder.ended_h[ids] >= self.ladder.layout.final_hold_row) & torch.isfinite(position)
+                   & torch.isfinite(turn))
+        groups = torch.stack((*(upper & ~lower for lower, upper in zip(below, below[1:])), near, ~near, *(reached,) * 4),
+                             -1).to(torch.float64)
+        paid = self.progress.goal_paid[ids].to(torch.float64)
+        values = torch.stack((*(success,) * (len(GOAL_TILT_CLASSES) + 2), 100.0 * position, torch.rad2deg(turn),
+                              *paid.unbind(-1)), -1)
+        if weight is not None:
+            groups = groups * weight[:, None]
+        self.sums += torch.stack(((groups * torch.where(groups > 0, values, 0.0)).sum(0), groups.sum(0)))
+
+    def clear(self) -> None:
+        self.sums.zero_()
+
+    def drain(self) -> dict[str, list[float]]:
+        """{tag: [sum, count]} since the last drain (one host transfer)."""
+        sums, counts = self.sums.cpu().tolist()
+        self.clear()
+        return {tag: [total, count] for tag, total, count in zip(self.TAGS, sums, counts, strict=True)}
+
+
+__all__ = ["CRITIC_COLUMNS", "EVENT_COLUMNS", "GOAL_TILT_CLASSES", "GoalLog", "LIFT_CARRY_WINDOW_S", "LIFT_EVENT_WINDOW_S",
+           "ROBOT_CONTACT_FORCE_N", "SET_DOWN_HAND_FORCE_N", "SET_DOWN_WINDOW_S", "SLIP_SCALE_M", "START_DISTANCE_SPLIT_M",
+           "LiftEventLog", "LiftState"]

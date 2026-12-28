@@ -124,11 +124,16 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     # critic's fixed rate (KestrelPPO.configure_head_square_decay; 0.5: about the initialization); 0: none.
     actor_head_square_decay: float = 0.0
     critic_head_square_decay: float = 0.0
-    # 12-23 (user): the same square decay on both roles' hand-object attention - its last Linear (project, into the LSTM)
-    # and the output projection before its last LayerNorm (KestrelPPO.configure_attention_square_decay); a
-    # checkpoint without it resumes with --amend attention_square_decay=set. 0: none.
+    # 12-23 (user): the same square decay on both roles' hand-object attention - its last Linear (project, into the LSTM;
+    # with the entity tokens theirs) and the output projection before its last LayerNorm
+    # (KestrelPPO.configure_attention_square_decay); a checkpoint without it resumes with --amend attention_square_decay=set. 0: none.
     attention_project_square_decay: float = 0.0
     attention_output_projection_square_decay: float = 0.0
+    # 12-28 (user): the same square decay on the entity tokens' and the surface tokens' matrices and small learned vectors, the
+    # Transformer layers among them (KestrelPPO.configure_token_square_decay; core/rl/model/token_decay.py says for every
+    # parameter of the networks whether and why it is decayed); 0: none.
+    actor_token_square_decay: float = 0.0
+    critic_token_square_decay: float = 0.0
     # 12-20 (user): each role's MLP head structure (core/rl/model/heads.py, written into that role's model arguments by
     # heads.apply_mlp_heads; until the 12-20 head diagnosis one agent.mlp_head for both roles): "plain" (rsl_rl's MLP
     # over the role's hidden_dims), "layernorm" (Linear -> LayerNorm -> ELU per hidden layer), "residual"
@@ -136,15 +141,35 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     # parameter count; hidden_dims do not apply), "resnet" (a staged pre-LN residual stream from LayerNorm(h_t) over
     # hidden_dims without an input Linear: identity skips within a run of equal widths, a bias-free projection at a width
     # change, the block embedding into layer 1's branch, a final LayerNorm before the output Linear) or "postln" (the
-    # resnet head's stages and shortcuts with an affine LayerNorm after every addition, no extra final LayerNorm).
+    # resnet head's stages and shortcuts with an affine LayerNorm after every addition, no extra final LayerNorm) or "gated"
+    # (heads.GatedBlock: two gated residual blocks as wide as the recurrent output, from h_t plus a linear map of the other head
+    # inputs; hidden_dims do not apply) or "gated_wide" (the same with blocks of 8/3 the width inside).
     actor_mlp_head: str = "plain"
     critic_mlp_head: str = "plain"
     # 12-20 (user): each role's readout gain - the output Linear's initial weight (not its bias) times this value
     # (heads.apply_mlp_heads writes it into the role's model arguments; the role's head contract records it). The gains
     # at which a head starts at the plain head's initial output scale (heads.py): plain 1.0, layernorm 0.10, residual /
-    # resnet / postln 0.08; the defaults are the plain heads' 1.0 - a run that sets a normalized head sets its gain.
+    # resnet / postln / the gated ones 0.08; the defaults are the plain heads' 1.0 - a run that sets a normalized head sets its gain.
     actor_readout_gain: float = 1.0
     critic_readout_gain: float = 1.0
+    # The layers and the width of the Transformer over the entity tokens - the five fingers, the palm, the arm, the object's pose
+    # and shape, the target grasp and the object's goal - that takes the place of the hand-object attention's readout in both
+    # roles (core/rl/model/entity_tokens.py); 0 layers: none. ``entity_token_compile``: on CUDA the layers run compiled
+    # (torch.compile). ``entity_token_memory``: "one" LSTM of recurrent_hidden_size behind the tokens, or "each" token an LSTM of
+    # its own width between the two halves of the layers, with tokens of the critic's privileged inputs too; then
+    # ``entity_memory_fusion``: in both networks a gated MLP joins every token with its memory (entity_tokens.MemoryFusion).
+    # ``entity_surface_tokens``: the layers read the object's surface as tokens at the hand's keypoints and at their places in the
+    # target grasp (core/rl/model/surface_tokens.py; with env.target_hand_geometry), not through the hand-object attention.
+    entity_token_layers: int = 0
+    entity_token_width: int = 256
+    entity_token_compile: bool = True
+    entity_token_memory: str = "one"
+    entity_memory_fusion: bool = False
+    entity_surface_tokens: bool = False
+    # The parts, of whole lanes, in which the update computes every PPO minibatch (KestrelPPO._accumulated_update): the same
+    # gradient with one part's activations in memory at a time, which the entity tokens then keep for the backward pass; 1: whole
+    # minibatches, whose tokens the backward pass computes again.
+    micro_batches: int = 1
     # 12-14 (experiment): the exploration std parameters step at the actor's KL-adaptive rate (rl_games, rsl_rl: one
     # rate for the policy and its sigma) in place of the fixed algorithm.std_learning_rate
     # (KestrelPPO.configure_std_rate_follows_actor).
@@ -182,7 +207,7 @@ RECURRENT_LEARNING_RATE_CEILING = 1e-3
 
 
 # The actor's measured groups and the critic's simulated-state copies (core/sensing/sensor_model.py).
-TRUE_STATE_GROUPS = {"policy": "policy_true", "lift_command": "lift_command_true"}
+TRUE_STATE_GROUPS = {"policy": "policy_true", "object_goal": "object_goal_true"}
 
 
 def configure_true_state_critic(cfg) -> None:

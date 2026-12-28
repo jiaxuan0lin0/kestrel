@@ -43,10 +43,13 @@ from manipulation.tasks.kestrel.core.task_state.tracker import (
 from manipulation.tasks.kestrel.core.sensing.sensor_model import SensorContextObservationCfg
 from manipulation.tasks.kestrel.core.scene.physics_context import PhysicsContextCfg
 from manipulation.tasks.kestrel.core.mdp.observations import true_policy_group
+from manipulation.tasks.kestrel.core.mdp.target_hand_geometry import TargetHandGeometryObservationCfg
 from ..guidance.contact_memory import CRITIC_COLUMNS
 from ..course.tolerances import COURSE_REFERENCE_POSITION_M, COURSE_REFERENCE_ROTATION_RAD
-from ..course.lift import CRITIC_COLUMNS as LIFT_CRITIC_COLUMNS, remaining_height_column
+from ..course.lift import CRITIC_COLUMNS as LIFT_CRITIC_COLUMNS
 from ..guidance.best_progress import CRITIC_COLUMNS as BEST_PROGRESS_COLUMNS, best_progress_of
+from .fingertip_error import FingertipErrorObservationCfg
+from .object_goal import ObjectGoalObservationCfg
 
 # The reference-reachable closeness's length [m] (the critic's ladder_context column 1 / (1 + D* / l) of the effective
 # reference depth D*, the depth rows', the switch's and the start scan's quantity; the seated depth D_s from 11-27 to
@@ -207,7 +210,8 @@ class KestrelCriticContextObservation(ManagerTermBase):
     )
     """Kestrel critic's context (user 10-13), what its rewards and endings depend on beyond the progress columns: the
     remaining-time fraction (T - t) / T, 1 after the reset and 0 at the time-out (a true ending with its own penalty;
-    a pool restore restarts the clock), then over the control step that just ended (every physics tick) the largest
+    a pool restore restarts the clock, a later goal sets it to NEXT_GOAL_TIME_S before its end), then over the control step
+    that just ended (every physics tick) the largest
     normal-force resultant on any single hand body against the table and the object. The table peak retains the
     detection force as its encoding scale; the object peak uses the sustained overload force. Both are encoded by
     contact_force_encoding. Without them the critic cannot tell an early
@@ -228,7 +232,7 @@ class KestrelCriticContextObservation(ManagerTermBase):
         tracker = self._tracker
         tracker.sync_latest()
         safety, cfg = tracker.safety, tracker.cfg
-        # The environment's horizon (every episode 15 s).
+        # The clock runs over the environment's horizon (15 s).
         length = float(env.max_episode_length)
         remaining = (
             length - env.episode_length_buf.to(safety.step_table_force_max_n.dtype)
@@ -434,70 +438,18 @@ class ContactMemoryContext(ManagerTermBase):
         return tracker.contact_memory.observation(tracker.current_possession)
 
 
-LIFT_COMMAND_KEY = "lift_command"
 LIFT_CONTEXT_KEY = "lift_context"
 
 
-class LiftCommand(ManagerTermBase):
-    """The actor's lift input (lift.py), one column: the remaining height of the object's surface centroid to the target T
-    over the full rise, (T - z_obj) / LIFT_FULL_RISE_M (30 cm) (lift.remaining_height_column).
-
-    T is the episode's robot base height + the drawn H ~ U(LIFT_TARGET_HEIGHT_RANGE_M), fixed from the start (the user
-    11-30: "用基座高度这样相对固定"; user 11-20: "比如要抬起5cm，这个5肯定从一开始输入吧，不可能中途切换的啊"; until 11-30 the start
-    height + dH until C, then z_obj(C) + dH). ``measured``: z_obj the height of the origin of the object pose the actor
-    reads (core/sensing/sensor_model.py object_frame_pose_w(True): the estimator's pose at the surface centroid with the
-    episode's origin error; the sensing errors enter only this subtraction); else the centroid's simulated height
-    (task_state.lift_object_height_m; the critic's true copy lift_command_true), the one the rules judge. Until 11-28 the object's target height above the robot base over 1 m, re-anchored once after C on the actor's
-    own noisy height (its error at C locked into the command); until 11-26 H_abs of link8, z_ee and the clipped
-    remaining rise.
-
-    The column passes the model's running normalizer (runner_cfg.normalized_columns): raw it is uncentred, and the
-    optimizer trained such a column's weights as copies of the bias (the earlier H_abs column: cos 0.93 / 0.96 with the
-    bias drift)."""
-
-    COLUMNS = ("object_remaining_height_over_full",)
-    feature_dim = 1
-    # The column the measured copy changes: the remaining height from the actor's measured object height.
-    MEASURED_COLUMNS = [[0, 1]]
-
-    def __init__(self, cfg, env):
-        from manipulation.tasks.kestrel.core.sensing.sensor_model import get_sensor_model
-
-        super().__init__(cfg, env)
-        self._tracker = get_task_state(env)
-        self._sensors = get_sensor_model(env)
-        self._kernel = None
-
-    def __call__(self, env, measured: bool = True):
-        tracker = self._tracker
-        target = tracker.lift.height_target
-        # The pose of this observation, computed once for every term that reads it (no extra launch), or the simulated
-        # height.
-        height = self._sensors.object_frame_pose_w(True)[:, 2] if measured else tracker.lift_object_height_m
-        if target.is_cuda:
-            # One launch (lift_kernel.LiftCommandKernel); the same float32 operations as torch_columns().
-            if self._kernel is None:
-                from ..course.lift_kernel import LiftCommandKernel
-
-                self._kernel = LiftCommandKernel(target.device, target.shape[0])
-            return self._kernel(target, height)
-        return self.torch_columns(target, height)
-
-    @staticmethod
-    def torch_columns(target: torch.Tensor, object_height: torch.Tensor) -> torch.Tensor:
-        """The column in torch (off CUDA; the kernel's reference): ``target`` T and ``object_height`` the object's
-        height the copy reads, (N,) world z [m]."""
-        return remaining_height_column(target, object_height)[:, None]
-
-
 class LiftContext(ManagerTermBase):
-    """The critic's view of the lift (lift.py, CRITIC_COLUMNS): the episode's rise dH over the full rise, the object's
-    remaining height to T over the full rise (at the simulated height of its surface centroid,
-    task_state.lift_object_height_m), the carried
-    weight share, object off the table, the current lift row's cumulative count over its 12 intervals - an ordinary
+    """The critic's view of the lift (lift.py, CRITIC_COLUMNS; every column raw): the object's position error from its goal
+    pose when the lift started and now, both over GOAL_UNIT_M, its rotation error then and now [rad] (the simulated pose,
+    task_state.object_goal_error), the carried weight share, object off the table, the current lift row's cumulative count
+    over its 12 intervals - an ordinary
     lift row's and row 12's in their own columns (ladder.LadderState.lift_count; the rows pay on them, the user 12-11) -,
     the object's slip in the palm frame since the lift started (task_state.lift_slip_m), the return / drop charge's
-    LIFTED latch (12-07). The actor does not read it. Until 12-02 also C and P's window, removed with them; until 12-11
+    LIFTED latch (12-07), the goals still to come after the present one. The actor does not read it. Until 12-02 also C and
+    P's window, removed with them; until 12-11
     the consecutive window runs, the put-back's run and (that day only) the object centre's drift over the hold
     radius."""
 
@@ -511,16 +463,8 @@ class LiftContext(ManagerTermBase):
     def __call__(self, env):
         tracker = self._tracker
         tracker.sync_latest()
-        return tracker.lift.observation(tracker.lift_object_height_m, tracker.lift_slip_m(), tracker.ladder.lift_count())
-
-
-@configclass
-class LiftCommandCfg(ObsGroup):
-    command = ObsTerm(func=LiftCommand)
-
-    def __post_init__(self):
-        self.enable_corruption = False
-        self.concatenate_terms = True
+        return tracker.lift.observation(tracker.object_goal_error, tracker.lift_slip_m(), tracker.ladder.lift_count(),
+                                        tracker.ladder.goals_to_come())
 
 
 @configclass
@@ -634,13 +578,19 @@ class KestrelObservationsCfg:
     # The Contact critic's progress against the final band (palm and worst finger node), every episode.
     final_band_pose_progress: FinalBandPoseProgressCfg = FinalBandPoseProgressCfg()
     final_band_hand_progress: FinalBandNodeProgressCfg = FinalBandNodeProgressCfg()
-    # The lift (lift.py): the actor's lift command (the remaining height to T) and the critic's context.
-    lift_command: LiftCommandCfg = LiftCommandCfg()
+    # The object's goal pose (object_goal.py): what is left to it, for the object and for the palm.
+    object_goal: ObjectGoalObservationCfg = ObjectGoalObservationCfg()
+    # The critic's view of the lift (lift.py).
     lift_context: LiftContextCfg = LiftContextCfg()
     # The objects' geometry (2026-11-18, in place of the trainable PointNet++): the frozen object shape (actor and
     # critic) and the actor's per-step hand-object token snapshot (read by its attention readout).
     object_shape: ObjectShapeObservationCfg = ObjectShapeObservationCfg()
     hand_object_geometry: HandObjectGeometryObservationCfg = HandObjectGeometryObservationCfg()
+    # The fingertips' errors to the target grasp, an actor input (KestrelEnvCfg.fingertip_error; None: absent).
+    fingertip_error: FingertipErrorObservationCfg | None = None
+    # The hand of the target grasp at the object's surface, read by both roles' surface tokens
+    # (KestrelEnvCfg.target_hand_geometry; None: absent).
+    target_hand_geometry: TargetHandGeometryObservationCfg | None = None
     # The critic's copy of the measured hand joint angles the geometry's forward kinematics reads, unclamped.
     hand_joint_reading: HandJointReadingObservationCfg = HandJointReadingObservationCfg()
     # D2 (core/mdp/split_observations.py): the split head's real-readable state and its teacher's simulated label.
@@ -653,7 +603,7 @@ class KestrelObservationsCfg:
     # environment's randomized physics (core/sensing/sensor_model.py, core/scene/physics_context.py) and the object's
     # simulated velocity (core/mdp/object_velocity.py).
     policy_true: ArmPolicyObservationCfg = ArmPolicyObservationCfg()
-    lift_command_true: LiftCommandCfg = LiftCommandCfg()
+    object_goal_true: ObjectGoalObservationCfg = ObjectGoalObservationCfg()
     sensor_context: SensorContextObservationCfg = SensorContextObservationCfg()
     physics_context: PhysicsContextCfg = PhysicsContextCfg()
     object_velocity: ObjectVelocityCfg = ObjectVelocityCfg()
@@ -663,5 +613,5 @@ class KestrelObservationsCfg:
 
     def __post_init__(self) -> None:
         self.policy_true = true_policy_group(self.policy)
-        self.lift_command_true = true_policy_group(self.lift_command)
+        self.object_goal_true = true_policy_group(self.object_goal)
         self.hand_object_geometry_true = true_policy_group(self.hand_object_geometry)

@@ -62,6 +62,7 @@ def test_the_ladder_pays_row_twelve_over_its_qualifying_intervals_and_the_total_
     """Through the ladder's boundary (torch and fused): env 0 qualifies 5 intervals, breaks, qualifies 7 - the success
     at its 12th qualifying interval, 100 in all, a pass with a break -; env 1 one interval fewer: 11 / 12 of it."""
     t = _tracker(2, fused=fused, seed=6)
+    t.ladder.goals = 1
     rows = t.ladder.layout
     for value in (t.safety.current_table_contacting, t.safety.severe_table_collision_latched,
                   t.safety.excessive_object_contact_latched, t.lifecycle.drop_latched):

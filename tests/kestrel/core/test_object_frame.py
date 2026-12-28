@@ -17,8 +17,6 @@ from manipulation.tasks.kestrel.core.mdp.object_velocity import (
     OBJECT_ANGULAR_VELOCITY_SCALE_RAD_S, OBJECT_LINEAR_VELOCITY_SCALE_M_S, ObjectVelocityObservation, _object_velocity)
 from manipulation.tasks.kestrel.core.sensing import sensor_kernels
 from manipulation.tasks.kestrel.core.sensing.object_frame import ObjectFrames
-from manipulation.tasks.kestrel.task.course.tolerances import LIFT_FULL_RISE_M
-from manipulation.tasks.kestrel.task.mdp.observations import LiftCommand
 from tests.kestrel.fakes import LiveSensing, attach_sensor_model, write_shape_table
 
 N, SCALES, SLOTS = 64, (0.1, 0.2, 0.1), (0, 1, 2)
@@ -259,27 +257,22 @@ def test_a_restored_episode_keeps_its_frame(sensors):
     assert quat_error_magnitude(shown[taken, 3:], shown[given, 3:]).max() < 1e-3
 
 
-def test_the_actors_lift_command_reads_the_origin_of_the_pose_it_is_given(sensors):
-    """T minus the height of the measured pose of the policy's frame - the centroid with the episode's origin error -, from the one
-    launch that every term of an observation shares; a new tick and a new episode are read again."""
+def test_one_launch_serves_every_reader_of_the_measured_pose(sensors):
+    """The pose of the policy's frame - the centroid with the episode's origin error - is computed once per observation; a new tick
+    and a new episode are read again."""
     sensors.reset(None)
     n, frames = len(sensors.object_frame), sensors.object_frames
-    target, launches, launch = torch.rand(n) + 1.0, [], frames.object_pose
+    launches, launch = [], frames.object_pose
     frames.object_pose = lambda pose, measured: launches.append(measured) or launch(pose, measured)
-    command = LiftCommand.__new__(LiftCommand)
-    vars(command).update(_tracker=SimpleNamespace(lift=SimpleNamespace(height_target=target)), _sensors=sensors, _kernel=None)
 
     def check():
         shown = sensors.object_frame_pose_w(True)
-        column = command(None, measured=True)[:, 0]
-        assert launches == [True]
+        assert sensors.object_frame_pose_w(True) is shown and launches == [True]
         launches.clear()
         measured, table, slots = sensors.object_pose_w(True), frames.table, sensors._env._object_catalog.global_env_object_index
         origin = table.centroid_m[slots] + table.radius_m[slots][:, None] * sensors.object_origin_offset
-        height = measured[:, 2] + quat_apply(measured[:, 3:], origin)[:, 2]
-        torch.testing.assert_close(column, (target - shown[:, 2]) / LIFT_FULL_RISE_M, rtol=0, atol=0)
-        torch.testing.assert_close(column * LIFT_FULL_RISE_M, target - height, rtol=0, atol=2e-6)
-        return column.clone()
+        torch.testing.assert_close(shown[:, :3], measured[:, :3] + quat_apply(measured[:, 3:], origin), rtol=0, atol=2e-6)
+        return shown[:, 2].clone()
 
     first = check()
     for _ in range(4):

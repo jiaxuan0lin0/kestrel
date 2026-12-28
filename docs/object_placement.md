@@ -13,7 +13,8 @@ checkpoint continues under its own.
 | Resume | the same number of ranks | any number of ranks |
 
 Choose `sharded` when one GPU cannot hold every object's tables (the detour and
-signed distance tables take about 37 MB per object of 20 grasps), `replicated`
+signed distance tables take about 37 MB per object of 20 grasps, the shape encoder's
+local features 64 MB per shape), `replicated`
 when it can, above all when many GPUs share few objects.
 
 ## The shared sampler
@@ -51,8 +52,8 @@ size, and then removes the previous ones.
 
 With `replicated`, per PPO update:
 
-- two `all_reduce` of a fixed size, `(31 * grasps + 69 * targets) * 8` bytes
-  together for a ladder of 28 rows (6.0 MB for 10,000 targets of 2,000 grasps):
+- two `all_reduce` of a fixed size, `(35 * grasps + 73 * targets) * 8` bytes
+  together for a ladder of 32 rows (6.4 MB for 10,000 targets of 2,000 grasps):
   the counts of the sampler and the pool, and the start monitor;
 - the log's gather to rank 0. The per-target tables of the run stay on rank 0. A
   rank sends about 50 KB of scalars and 1.6 KB per episode that ended on it, so

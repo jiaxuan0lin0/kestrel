@@ -281,7 +281,8 @@ def _qualifying(n, contact=True):
     no = torch.zeros(n, dtype=torch.bool)
     return ladder.LadderStepInputs(interval_max=torch.zeros(n, len(ladder.INTERVAL_COLUMNS)), interval_clear=~no, interval_loaded=~no,
                                    interval_loaded_any=~no, interval_supported=~no, interval_contact=~no if contact else no,
-                                   interval_pads=~no, interval_hold=no, lift_active=no,
+                                   interval_pads=~no, interval_hold=no, interval_goal=no[:, None].expand(n, 2),
+                                   goal_error=torch.full((n, 2), 9.0), lift_active=no,
                                    failed=no,
                                    timeout=no, s2_qualified_seen=no, s2_full=no, possession=no)
 
@@ -464,16 +465,17 @@ def test_a_recurrent_reset_restores_one_lane_and_reverts_another_to_its_own_phys
 def test_a_pool_milestone_is_a_paid_boundary_not_an_unpaid_pass():
     """Codex round 5: the continuation pool's milestone frame is a boundary that PAID a table row (step_fresh_paid > 0;
     since 12-07 the step payment also pays hold steps) -
-    not one that only passed rows unpaid (A0 held from the start with the B rows it anchored, the anchors)."""
+    not one that only passed rows unpaid (A0 held from the start with the B rows it anchored, the anchors). B10's own
+    boundary is one, whatever lift rows it passed with it; a lift row's is none."""
     from types import SimpleNamespace
 
     from manipulation.tasks.kestrel.task.pool.runtime import ContinuationPool
 
-    ladder_state = SimpleNamespace(step_delta_paid=torch.tensor([6, 6, 1, 0]),
-                                   step_fresh_paid=torch.tensor([0, 1, 1, 0]),
-                                   h=torch.tensor([6, 6, 22, 3]), step_failed=torch.tensor([False, False, False, False]))
+    ladder_state = SimpleNamespace(step_fresh_paid=torch.tensor([0, 1, 1, 0, 1, 1]),
+                                   step_h_delta=torch.tensor([6, 6, 1, 0, 5, 1]),
+                                   h=torch.tensor([6, 6, 22, 3, 26, 24]), step_failed=torch.zeros(6, dtype=torch.bool))
     fake = SimpleNamespace(state_codec=SimpleNamespace(tracker=SimpleNamespace(ladder=ladder_state)), final_hold_row=22)
-    assert ContinuationPool._milestone(fake, torch.arange(4)).tolist() == [False, True, True, False]
+    assert ContinuationPool._milestone(fake, torch.arange(6)).tolist() == [False, True, True, False, True, False]
 
 
 def test_the_staging_appends_masked_at_a_device_cursor_and_merges_exactly_past_its_bound():

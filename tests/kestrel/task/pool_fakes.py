@@ -126,14 +126,18 @@ class PoolCodec:
     def capture(self, ids, memory=None, into=None):
         """The live rows; with ``memory`` (BurnIn.frame_source) the paired codec's memory and window length columns
         after them (the state_gather MEMORY / WINDOW columns, evaluated as BurnIn.frame_memory does); with ``into``
-        written into the ring at [counter[rows] % pages, rows] (ContinuationStateCodec.capture)."""
+        written into the ring at [counter[rows] % pages, rows] without the memory (ContinuationStateCodec.capture)."""
         packed = self._packed(ids, memory)
         self.captured_nonfinite = (~torch.isfinite(packed)).sum(-1).to(torch.int32)
         if into is None:
             return packed
         ring, rows, counter, pages = into
-        ring[counter[rows] % pages, rows] = packed
+        ring[counter[rows] % pages, rows] = packed if memory is None else torch.cat((packed[:, :self.width], packed[:, -1:]), -1)
         return None
+
+    @property
+    def ring_width(self):
+        return self.width
 
     def _packed(self, ids, memory):
         states = self.tracker.live_states[ids].clone()
@@ -235,7 +239,7 @@ def bare(target_ids, codec, *, n=16, capacity=64, rank=0, world_size=1, window_s
     runtime.record_slot = torch.full((n,), rows, dtype=torch.long)
     runtime.record_slot[lanes] = torch.arange(rows)
     ring = runtime.endpoint_hold_steps + 1
-    runtime.ring_states = torch.zeros(ring, rows + 1, codec.width)
+    runtime.ring_states = torch.zeros(ring, rows + 1, codec.ring_width)
     runtime.ring_errors = torch.zeros(ring, rows + 1, ERRORS)
     runtime.ring_restorable = torch.zeros(ring, rows + 1, dtype=torch.bool)
     runtime.ring_h = torch.zeros(ring, rows + 1, dtype=torch.int64)

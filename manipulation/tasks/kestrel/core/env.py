@@ -42,6 +42,7 @@ class KestrelEnv(ManagerBasedRLEnv):
     def __init__(self, cfg, *args, **kwargs):
         from manipulation.tasks.kestrel.core.env_cfg import ensure_configured_targets
         ensure_configured_targets(cfg)
+        cfg.configure_observations()
         # The dataset objects' variants by the object-balanced strategy (core/scene/clone_strategy.py; the user 11-25):
         # the scene's clone strategy for this construction only (the configuration keeps its own, serializable one).
         from manipulation.tasks.kestrel.core.scene.clone_strategy import ObjectBalancedClone

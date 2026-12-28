@@ -335,7 +335,7 @@ def _save_worker(rank, path):
         counter.take()
         ranks._save(runner, 2, counter)
         saved = ranks._state(runner)
-        assert saved["pool"]["rows"]["count"] > 0
+        assert len(saved["rows"]["uid"]) > 0
         torch.save(saved["sampler"], f"{path}/sampler_{rank}.pt")
         # Another three ranks: every rank's rows, counters and generator states, exactly.
         resumed = _runner(rank, 3, path)
@@ -368,7 +368,6 @@ def _resume_two_worker(rank, path, model):
         line = text.getvalue()
         if rank == 0:
             assert "Resume on 2 rank(s) of a checkpoint of 3 rank(s)" in line and "32 environments in total" in line
-            assert f"{_saved_rows(model)} continuation-pool rows are dropped" in line
         else:
             assert "Resume on" not in line
         # It trains and saves; its own checkpoint then resumes on one process.
@@ -379,14 +378,6 @@ def _resume_two_worker(rank, path, model):
         dist.destroy_process_group()
 
 
-def _saved_rows(model):
-    from manipulation.tasks.kestrel.core.checkpoint.schema import INFOS_KEY
-
-    section = torch.load(model, weights_only=True)["infos"][INFOS_KEY]["state"]["target_sampler"]
-    assert len(section["shards"]) == section["world_size"]
-    return sum(entry["rows"] for entry in section["shards"])
-
-
 def test_a_checkpoint_of_three_ranks_resumes_on_three_exactly_and_on_two_or_one_with_the_shared_sampler(tmp_path,
                                                                                                         capsys):
     three, two = tmp_path / "three", tmp_path / "two"
@@ -394,7 +385,6 @@ def test_a_checkpoint_of_three_ranks_resumes_on_three_exactly_and_on_two_or_one_
     two.mkdir()
     mp.spawn(_save_worker, args=(str(three),), nprocs=3, join=True)
     model = str(three / "model_2.pt")
-    assert _saved_rows(model) > 0
     mp.spawn(_resume_two_worker, args=(str(two), model), nprocs=2, join=True)
     single = _runner(0, 1, tmp_path)
     single.load(str(two / "model_4.pt"))
@@ -402,7 +392,7 @@ def test_a_checkpoint_of_three_ranks_resumes_on_three_exactly_and_on_two_or_one_
     assert int(single._reset_sampler._target_sampler.outcomes.sum()) > 0
     # The other placement is another run: its checkpoint does not load as this one's.
     sharded = ranks._runner(0, 1, tmp_path, layout=ranks.ONE)
-    with pytest.raises(ValueError, match="rank shards"):
+    with pytest.raises(ValueError, match="object_placement"):
         sharded.load(str(two / "model_4.pt"))
     # The rank_layout amendment continues its networks with a new sampler and pool, in either direction.
     switched = ranks._runner(0, 1, two, layout=ranks.ONE)

@@ -1,6 +1,6 @@
 """Compare a run's learning curve with the reference run's.
 
-    python train/compare_curve.py RUNS/NAME [--reference train/reference/curve_65536envs.csv] [--tolerance 3]
+    python train/compare_curve.py RUNS/NAME [--reference train/reference/curve_32768envs.csv] [--tolerance 3]
 
 Every value is the mean of the 100 updates around a point, in percent of finished episodes. Exit code 1 if a value at the
 last common point differs by more than the tolerance (percentage points), 2 if there is nothing to compare yet.
@@ -70,7 +70,7 @@ def window_mean(series: dict[int, float], center: int) -> float | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--reference", type=Path, default=HERE / "reference" / "curve_65536envs.csv")
+    parser.add_argument("--reference", type=Path, default=HERE / "reference" / "curve_32768envs.csv")
     parser.add_argument("--tolerance", type=float, default=3.0)
     args = parser.parse_args()
     with args.reference.open() as file:

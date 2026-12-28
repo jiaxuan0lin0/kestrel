@@ -11,12 +11,12 @@ from .state_gather import TICK, FrameGather, RowZero
 def as_tensor(value):
     return value if isinstance(value, torch.Tensor) else value.torch
 STATE_COLUMNS = (('object_pose', (7,)), ('object_velocity', (6,)), ('robot_pose', (7,)), ('robot_velocity', (6,)), ('joint_position', (29,)), ('joint_velocity', (29,)), ('tracker._final_target_hand_q', (22,)), ('tracker._final_target_palm_position_object', (3,)), ('tracker._final_target_palm_quaternion_object', (4,)), ('tracker._object_reset_position_w', (3,)), ('tracker._sampled_relative_object_height_m', ()), ('tracker._reference_lift_applied', ()), ('tracker._reference_valid', ()), ('tracker._target_object_indices', ()), ('tracker._target_hand_q', (22,)), ('tracker.current_contact_signature', (5,)), ('tracker.current_possession', ()), ('tracker.episode_initial_position_error_m', ()), ('tracker.episode_initial_rotation_error_rad', ()), ('tracker.first_contact_latched', ()), ('tracker.initial_object_z', ()), ('tracker.object_table_contact_after_prelift_time_s', ()), ('tracker.airborne_ready', ()), ('tracker.airborne_time_s', ()), ('tracker.post_lift_time_s', ()), ('tracker.target_hand_abs_error_rad', (22,)), ('tracker.current_finger_loads_n', (5,)), ('tracker.current_direction_score', (5,)), ('tracker.current_direction_valid', (5,)), ('tracker.current_side_realized', (5,)), ('tracker.pad_reach_best', (2,)), ('lifecycle.approach_record_initialized', ()), ('lifecycle.best_contact_ready_quality', ()), ('lifecycle.best_grasp_confirmation_quality', ()), ('lifecycle.best_grasp_contact_steps', ()), ('lifecycle.best_grasp_stable_quality', ()), ('lifecycle.best_grasp_stable_steps', ()), ('lifecycle.best_hold_reward_quality', ()), ('lifecycle.best_hold_steps', ()), ('lifecycle.best_lift_quality', ()), ('lifecycle.best_other_finger_contact_quality', ()), ('lifecycle.best_pose_approach_quality', ()), ('lifecycle.best_position_approach_quality', ()), ('lifecycle.best_hand_quality', ()), ('lifecycle.best_prelift_hold_fraction', ()), ('lifecycle.best_target_quality', ()), ('lifecycle.best_thumb_contact_quality', ()), ('lifecycle.both_groups_touching', ()), ('lifecycle.contact_pose_quality', ()), ('lifecycle.contact_ready_latched', ()), ('lifecycle.contact_ready_steps_count', ()), ('lifecycle.current_lift_score', ()), ('lifecycle.drop_latched', ()), ('lifecycle.grasp_contact_steps', ()), ('lifecycle.grasp_established', ()), ('lifecycle.grasp_stable_latched', ()), ('lifecycle.grasp_stable_steps_count', ()), ('lifecycle.hold_steps', ()), ('lifecycle.lift_pose_quality', ()), ('lifecycle.lift_target_reached_latched', ()), ('lifecycle.object_contact_latched', ()), ('lifecycle.other_finger_touching', ()), ('lifecycle.phase', ()), ('lifecycle.physical_grasp_stable_latched', ()), ('lifecycle.pose_gate_latched', ()), ('lifecycle.pose_gate_release_counter', ()), ('lifecycle.pose_within_tolerance', ()), ('lifecycle.retention_loss_steps', ()), ('lifecycle.target_active_latched', ()), ('lifecycle.target_blend', ()), ('lifecycle.success_hold_steps_by_env', ()), ('lifecycle.target_pose_eligible', ()), ('lifecycle.prelift_latched', ()), ('lifecycle.prelift_steps_count', ()), ('lifecycle.target_record_initialized', ()), ('lifecycle.terminal_pose_eligible', ()), ('lifecycle.thumb_touching', ()), ('safety._table_was_contacting', ()), ('safety.excessive_object_contact_latched', ()), ('safety.object_peak_force_n', ()), ('safety.object_sustained_force_steps', ()), ('safety.severe_table_collision_latched', ()), ('safety.step_object_force_max_n', ()), ('safety.step_table_force_max_n', ()), ('safety.table_peak_force_n', ()), ('safety.table_sustained_force_steps', ()), ('manager._action', (51,)), ('manager._prev_action', (51,)), ('reward_thumb_contact_record._previous_best', ()), ('reward_finger_contact_record._previous_best', ()), ('reward_grasp_confirmation_record._previous_best', ()), ('reward_grasp_stability_record._previous_best', ()), ('arm.held_target', (7,)), ('arm.velocity', (7,)), ('arm.ramp_start', (7,)), ('arm.ramp_end', (7,)), ('arm.ramp_velocity', (7,)), ('arm.ramp_ticks', ()), ('hand._command_joint_limits', (22, 2)), ('hand_controller._command_initialized', ()), ('hand_controller._feedforward_effort', (22,)), ('hand_controller._joint_pos_target', (22,)))
-# The stored episode's lift command (lift.LiftState): its H ``step_rise`` (drawn by the native ladder start; T = the
-# robot base's height - the stored robot root pose and table-height draw - + H) and link8's grasp height z_grasp
-# ``grasp_height`` (bound by the reset; the rise diagnostics); a restore installs both (restore_lift_command). The
+# The stored episode's lift command (lift.LiftState): the goal pose of its object in the frame of the robot base
+# ``goal_pose`` (drawn by the native start; the stored robot root pose puts it into the world) and link8's grasp height
+# z_grasp ``grasp_height`` (bound by the reset; the rise diagnostics); a restore installs both (restore_lift_command). The
 # physics draws (``physics.*``) and the sensing state (``sensors.*``) follow them
 # (ContinuationStateCodec.__init__).
-LIFT_COMMAND_KEY = 'lift.step_rise'
+LIFT_GOAL_KEY = 'lift.goal_pose'
 LIFT_GRASP_HEIGHT_KEY = 'lift.grasp_height'
 # The configured catalog slot of the object the environment held at the capture (codec v37, the reset's object swap):
 # captured, never written back - a restore checks it against the environment's current object
@@ -224,7 +224,10 @@ class ContinuationStateCodec:
     # command: captured, never restored; a restore requires it to equal the environment's current object.
     # v38 (12-24, the object's frame): + the frame the policy sees the episode's object in (``sensors.object_frame``,
     # ``object_origin_offset``, ``object_size_factor``).
-    VERSION = 38
+    # v39 (12-27, the goal pose): the goal pose of the episode's object (``lift.goal_pose``, 7 numbers) in place of its lift
+    # command H (``lift.step_rise``).
+    # v40 (12-27, the errors from the goal on one ruler): the same columns; layout T has 32 rows.
+    VERSION = 40
 
     def __init__(self, env):
         self.env = env
@@ -268,12 +271,12 @@ class ContinuationStateCodec:
             end = start + math.prod(shape)
             self.layout.append((key, list(shape), start, end))
             start = end
-        # After STATE_COLUMNS the environment's object slot, the episode's command H, its physics draws and its sensing
-        # state: the slot, H and the draws are per-environment records packed with the bindings, the sensing state the
+        # After STATE_COLUMNS the environment's object slot, the episode's goal pose, its physics draws and its sensing
+        # state: the slot, the goal and the draws are per-environment records packed with the bindings, the sensing state the
         # sensor model's own packed rows.
         self.sensors = get_sensor_model(env)
         self._physics_fields = physics_draws.fields(env)
-        episode = [(OBJECT_SLOT_KEY, ()), (LIFT_COMMAND_KEY, ()), (LIFT_GRASP_HEIGHT_KEY, ())]
+        episode = [(OBJECT_SLOT_KEY, ()), (LIFT_GOAL_KEY, (7,)), (LIFT_GRASP_HEIGHT_KEY, ())]
         episode += [('physics.' + key, shape) for key, shape in physics_draws.layout(env)]
         episode += [('sensors.' + key, shape) for key, shape in self.sensors.episode_layout().columns]
         self._state_columns = len(self.layout)
@@ -332,7 +335,7 @@ class ContinuationStateCodec:
                        exact=not getattr(obj, name).dtype.is_floating_point)
         catalog = object_catalog(env)
         gather.add(lambda: catalog.global_env_object_index, exact=True, restore=False)
-        gather.add(lambda: self.tracker.lift.step_rise, restore=False)
+        gather.add(lambda: self.tracker.lift.goal_pose, restore=False)
         gather.add(lambda: self.tracker.lift.grasp_height, restore=False)
         for value in self._physics_fields:
             gather.add(value, restore=False)
@@ -359,6 +362,11 @@ class ContinuationStateCodec:
             raise ValueError('The continuation frame gather does not cover the layout.')
         return gather
 
+    @property
+    def ring_width(self) -> int:
+        """The columns of a frame in the recorder's ring."""
+        return self.width
+
     def attach_memory(self, memory_width):
         """The paired codec's columns after the physical ones: the burn-in window's start memory and its length
         (paired_memory.PairedMemoryCodec; captured, never restored here)."""
@@ -368,13 +376,15 @@ class ContinuationStateCodec:
     def capture(self, ids, memory=None, into=None):
         """(len(ids), width) float32: these environments' frames (one launch, state_gather.FrameGather); with
         ``memory`` (the burn-in's frame_source) the paired codec's memory and window length columns after them. With
-        ``into`` = (ring (R, rows, width), rows (k,), counter (rows,), R) each frame goes to ring[counter[row] % R,
-        row] instead (nothing returned). The rows' non-finite column counts stay in ``captured_nonfinite`` until the
-        next capture."""
+        ``into`` = (ring (R, rows, ring width), rows (k,), counter (rows,), R) each frame goes to ring[counter[row] % R,
+        row] instead (nothing returned), without the memory columns: the boundary snapshots hold them (record_kernel). The
+        rows' non-finite column counts stay in ``captured_nonfinite`` until the next capture."""
         columns = self._gather.width if memory is not None else self.width
         self.captured_nonfinite = torch.empty(len(ids), dtype=torch.int32, device=self.env.device)
         if into is not None:
-            self._gather.capture(ids, columns, into[0], self.captured_nonfinite, self._inexact, memory, into[1:])
+            skipped = (self.width, columns - self.width - 1) if memory is not None else (0, 0)
+            self._gather.capture(ids, columns - skipped[1], into[0], self.captured_nonfinite, self._inexact, memory, into[1:],
+                                 skipped)
             return None
         packed = torch.empty(len(ids), columns, dtype=torch.float32, device=self.env.device)
         self._gather.capture(ids, columns, packed, self.captured_nonfinite, self._inexact, memory)
@@ -429,11 +439,11 @@ class ContinuationStateCodec:
         self._restore_started = True
 
     def restore_lift_command(self, ids, packed):
-        """The stored episode's lift command (``packed``: the restored rows) - its H and link8's grasp height z_grasp -
-        in place of the native start's (task_state.start_ladder drew an H, reset.KestrelReset bound z_grasp); a
-        restore's ladder start draws none and binds T from H and the restored base."""
+        """The stored episode's lift command (``packed``: the restored rows) - the goal pose of its object and link8's grasp
+        height z_grasp - in place of the native start's (reset.KestrelReset drew the one and bound the other); the restore's
+        ladder start puts the goal into the world from the restored base."""
         lift = self.tracker.lift
-        lift.step_rise[ids] = packed[:, self.columns[LIFT_COMMAND_KEY]].flatten()
+        lift.goal_pose[ids] = packed[:, self.columns[LIFT_GOAL_KEY]]
         lift.grasp_height[ids] = packed[:, self.columns[LIFT_GRASP_HEIGHT_KEY]].flatten()
 
     def _rebased_getters(self):

@@ -254,7 +254,7 @@ def test_outcomes_record_each_blocks_failure_mix():
     assert not any(name.startswith("sapg/termination_success") for name in report)
 
 
-def test_the_reset_hands_every_termination_term_to_the_block_monitor():
+def test_the_reset_hands_every_other_termination_term_to_the_block_monitor():
     from manipulation.tasks.kestrel.core.mdp.reset import ResetScene
 
     term = object.__new__(ResetScene)
@@ -280,7 +280,7 @@ def test_the_reset_hands_every_termination_term_to_the_block_monitor():
     # Completed (length > 0), ready and with a target slot: envs 0 and 1.
     assert seen["ids"].tolist() == [0, 1] and seen["success"].tolist() == [True, False]
     assert {name: value.tolist() for name, value in seen["terminations"].items()} == {
-        "success": [True, False], "time_out": [False, True], "hand_object_overload": [False, False]}
+        "time_out": [False, True], "hand_object_overload": [False, False]}
 
 
 # The reports' rank-local data: rank 0's episode endings (blocks 0-2 only; the leader block 3 has none), both ranks'

@@ -172,6 +172,24 @@ def _record_frame(
     frame_ok_out[i] = frame_ok
 
 
+@wp.func
+def _frame_column(c: int, page: int, slot: wp.int64, ring_states: wp.array3d(dtype=float), first_memory: int,
+                  snapshots: wp.array3d(dtype=float), episode_start: wp.array(dtype=wp.int64), snapshot: int,
+                  snapshot_step: wp.int64):
+    """Column ``c`` of a frame of the ring, which holds every column but the window's start memory (the columns from
+    ``first_memory``; behind them the window length): the frame's boundary snapshot has it, 0 without one or for an episode
+    that started at or after it (state_gather's MEMORY columns)."""
+    element = c - first_memory
+    if element < 0:
+        return ring_states[page, slot, c]
+    if element >= snapshots.shape[2]:
+        return ring_states[page, slot, c - snapshots.shape[2]]
+    if snapshot >= 0:
+        if episode_start[slot] < snapshot_step:
+            return snapshots[snapshot, slot, element]
+    return 0.0
+
+
 @wp.kernel
 def _copy_best(
     slots: wp.array(dtype=wp.int64),
@@ -179,17 +197,26 @@ def _copy_best(
     past: wp.array(dtype=wp.int64),
     choice: wp.array(dtype=wp.int32),
     ring_states: wp.array3d(dtype=float),
+    first_memory: int,
+    snapshots: wp.array3d(dtype=float),
+    episode_start: wp.array(dtype=wp.int64),
+    snapshot: int,
+    snapshot_step: wp.int64,
+    past_snapshot: int,
+    past_snapshot_step: wp.int64,
     best_states: wp.array2d(dtype=float),
 ):
     i, c = wp.tid()
     chosen = choice[i]
     if chosen == 0:
         return
-    page = ring[i]
-    if chosen == 2:
-        page = past[i]
     slot = slots[i]
-    best_states[slot, c] = ring_states[int(page), slot, c]
+    if chosen == 2:
+        best_states[slot, c] = _frame_column(c, int(past[i]), slot, ring_states, first_memory, snapshots, episode_start,
+                                             past_snapshot, past_snapshot_step)
+    else:
+        best_states[slot, c] = _frame_column(c, int(ring[i]), slot, ring_states, first_memory, snapshots, episode_start,
+                                             snapshot, snapshot_step)
 
 
 # core._splitmix's multipliers (int64) as the unsigned words FINISH_FRAME multiplies by, and the fingerprint's quantum.
@@ -279,6 +306,7 @@ def _finish_frame(
     h: wp.array(dtype=wp.int64),
     band: wp.array(dtype=wp.int64),
     step_fresh_paid: wp.array(dtype=wp.int64),
+    step_h_delta: wp.array(dtype=wp.int64),
     step_failed: wp.array(dtype=wp.bool),
     ended_target: wp.array(dtype=wp.int64),
     ended_failed: wp.array(dtype=wp.bool),
@@ -321,7 +349,8 @@ def _finish_frame(
     allowed = h[env] < final_hold_row and not (lifted_off[env] or lifted[env])
     terminal_ok = ring_restorable[page, slot] and admissible[i] and record_frame[slot] > wp.int64(1)
     target = goal[env]
-    milestone = step_fresh_paid[env] > wp.int64(0) and h[env] <= final_hold_row and not step_failed[env]
+    milestone = (step_fresh_paid[env] > wp.int64(0) and h[env] - step_h_delta[env] < final_hold_row
+                 and not step_failed[env])
     # The paid milestones of recording lanes that the carry keeps out (lifted_off), at their current row.
     if ready and milestone and lifted_off[env]:
         wp.atomic_add(audit, int(band[env]) - 1, 2, wp.float64(1.0))
@@ -379,13 +408,19 @@ def _finish_states(
     ring: wp.array(dtype=wp.int64),
     slots: wp.array(dtype=wp.int64),
     ring_states: wp.array3d(dtype=float),
+    first_memory: int,
+    snapshots: wp.array3d(dtype=float),
+    episode_start: wp.array(dtype=wp.int64),
+    snapshot: int,
+    snapshot_step: wp.int64,
     best_states: wp.array2d(dtype=float),
     states: wp.array2d(dtype=float),
 ):
     i, c = wp.tid()
     slot = slots[i]
     if terminal[i]:
-        states[i, c] = ring_states[int(ring[i]), slot, c]
+        states[i, c] = _frame_column(c, int(ring[i]), slot, ring_states, first_memory, snapshots, episode_start, snapshot,
+                                     snapshot_step)
     else:
         states[i, c] = best_states[slot, c]
 

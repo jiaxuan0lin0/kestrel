@@ -16,6 +16,7 @@ have had along the frame's history.
 """
 from __future__ import annotations
 
+import math
 from contextlib import contextmanager
 
 import torch
@@ -39,8 +40,8 @@ class PairedMemoryCodec:
             model.ensure_memory(num_envs)
             for part in ("h", "c"):
                 name = f"memory.{role}.{part}"
-                end = self.width + model.recurrent_hidden_size
-                self.layout.append((name, [1, model.recurrent_hidden_size], self.width, end))
+                end = self.width + math.prod(model.memory_shape)
+                self.layout.append((name, list(model.memory_shape), self.width, end))
                 self.columns[name] = slice(self.width, end)
                 self.width = end
         self.memory_width = self.width - self.physical_width
@@ -71,12 +72,29 @@ class PairedMemoryCodec:
         finally:
             self._terminal_capture = False
 
+    @property
+    def ring_width(self) -> int:
+        """The columns of a frame in the recorder's ring: the physics and the window length. Its start memory stays in the
+        boundary snapshots (burn_in.BurnIn), which outlive every frame of the ring."""
+        return self.physical_width + 1
+
     def capture(self, ids, into=None):
         """The frames of the recording lanes ``ids``: physics, the burn-in window's start memory and its length
-        (``into``: ContinuationStateCodec.capture's ring destination)."""
+        (``into``: ContinuationStateCodec.capture's ring destination, which leaves the memory out)."""
         self.capture_counts["terminal" if self._terminal_capture else "pre_step"] += 1
-        return self.physical.capture(ids, self.burn_in.frame_source(self.record_slot[ids], self._terminal_capture),
-                                     into)
+        source = self.burn_in.frame_source(self.record_slot[ids], self._terminal_capture)
+        packed = self.physical.capture(ids, source, into)
+        if into is not None:
+            self.physical.captured_nonfinite += self.burn_in.frame_nonfinite(source)
+        return packed
+
+    def ring_memory(self) -> tuple:
+        """Where the start memory of the ring's frames is, for record_kernel's copies: the first memory column, the boundary
+        snapshots, the lanes' episode starts, and the snapshot (slot - -1: none - and step) of the frames captured last and
+        of those captured ``hold`` steps before them."""
+        burn = self.burn_in
+        latest, oldest = (burn.frame_source(None, self._terminal_capture, age)[2:4] for age in (0, burn.hold))
+        return (self.physical_width, burn.snapshots, burn.episode_start, *latest, *oldest)
 
     def window_length(self, packed):
         """(rows,) int64 the burn-in window lengths of packed frames."""

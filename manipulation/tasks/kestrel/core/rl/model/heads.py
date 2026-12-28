@@ -23,19 +23,27 @@ logs/analysis/bignet_plateau_20261220/REPORT.md section 5):
   layer x_i = LN_i(skip(x_{i-1}) + L_i(ELU(x_{i-1}))), the skip the identity within a stage and a bias-free projection
   P x_{i-1} where the width changes; the block embedding (and any bypass columns) concatenated into layer 1's branch
   input as in the resnet head; no extra final LayerNorm - the last layer's LayerNorm output is the readout's input.
+- "gated": residual blocks with a gate, as wide as the recurrent output: x0 = LN(h_t) + W_e e (the recurrent model's
+  LayerNorm(h_t); e the head's other input columns: the SAPG block embedding, a critic's direct inputs and bypass
+  columns), then GATED_BLOCKS blocks x + W3 (SiLU(W1 LN(x)) * W2 LN(x)) whose inner width is the stream's, then the
+  output Linear of x. Only the output Linear has a bias. The role's ``hidden_dims`` do not apply to it. Its products but the
+  output's run in bf16 (user 12-27); the stream, the norms, the parameters and the output are fp32.
+- "gated_wide" (user 12-28): the gated head whose blocks widen the stream inside, to 8/3 of it rounded up to a multiple of 64
+  (1024 -> 2752 -> 1024), as the entity tokens' MLPs do.
 
 The model's observation normalization and the recurrent model's LayerNorm(h_t) before the head stay as they are. Every
 head ends with its output Linear; the role's readout gain (agent.actor_readout_gain / agent.critic_readout_gain, user
 12-20: an explicit value per role, written into the role's model arguments with its head) multiplies that layer's
 initial weight (not its bias). The gains at which a normalized head starts at the plain head's initial output scale
 (its hidden activations are O(1) where the plain head's shrink layer by layer under torch's default initialization):
-plain 1.0, layernorm 0.10, residual / resnet / postln 0.08 - measured on the Kestrel big-net actor and critic
+plain 1.0, layernorm 0.10, residual / resnet / postln / gated 0.08 - measured on the Kestrel big-net actor and critic
 (recurrent 1024, LayerNorm(h_t), SAPG embedding; 16 seeds on random observations: plain initial output rms 0.054; at
 gain 1 the layernorm head 0.47 / 0.47, the residual head 0.58 / 0.58, the resnet head 0.58 / 0.57; the gain that
 matches the plain head's rms with the output bias as drawn: actor 0.104 / critic 0.103, actor 0.084 / critic 0.075,
 actor 0.084 / critic 0.079; logs/analysis/newton_migration_20261218/p2/heads/gain_probe.py; the postln head takes the
-resnet head's 0.08, user 12-20). A run that sets a normalized head sets its gain with it.
-``activation_inputs`` lists the modules whose outputs enter the head's ELUs (the saturation readout of
+resnet head's 0.08, user 12-20; the gated heads 0.67 / 0.67 at gain 1, the matching gains 0.075 / 0.084). A run that sets a
+normalized head sets its gain with it.
+``activation_inputs`` lists the modules whose outputs enter the head's ELUs, or its gates' SiLUs (the saturation readout of
 core/rl/update_diagnostics.py)."""
 
 from __future__ import annotations
@@ -45,11 +53,14 @@ import math
 import torch
 import torch.nn as nn
 from rsl_rl.utils import resolve_nn_activation
+from torch.nn import functional as F
 
-HEADS = ("plain", "layernorm", "residual", "resnet", "postln")
+GATED_HEADS = ("gated", "gated_wide")
+HEADS = ("plain", "layernorm", "residual", "resnet", "postln", *GATED_HEADS)
 # The heads whose stream starts at the recurrent output (a recurrent model's leading head input columns).
-STREAM_HEADS = ("resnet", "postln")
+STREAM_HEADS = ("resnet", "postln", *GATED_HEADS)
 RESIDUAL_LAYOUT = (512, 1152, 2)
+GATED_BLOCKS = 2
 ROLES = ("actor", "critic")
 
 
@@ -113,6 +124,38 @@ class PostLNLayer(nn.Module):
         return self.norm(skip + self.linear(branch))
 
 
+class GatedInput(nn.Module):
+    """The gated head's stream: h + W_e e, h the input's leading ``width`` columns (the recurrent output) and e its other
+    ``extra`` ones."""
+
+    def __init__(self, width: int, extra: int) -> None:
+        super().__init__()
+        self.width, self.extra = int(width), int(extra)
+        self.linear = nn.Linear(extra, width, bias=False) if extra else None
+
+    def forward(self, x):
+        if self.linear is None:
+            return x
+        with torch.autocast(x.device.type, dtype=torch.bfloat16):
+            return x[..., :self.width] + self.linear(x[..., self.width:])
+
+
+class GatedBlock(nn.Module):
+    """x + down(SiLU(gate(LayerNorm(x))) * up(LayerNorm(x))), Linears without bias."""
+
+    def __init__(self, width: int, inner: int) -> None:
+        super().__init__()
+        self.norm = nn.LayerNorm(width)
+        self.gate = nn.Linear(width, inner, bias=False)
+        self.up = nn.Linear(width, inner, bias=False)
+        self.down = nn.Linear(inner, width, bias=False)
+
+    def forward(self, x):
+        with torch.autocast(x.device.type, dtype=torch.bfloat16):
+            normed = self.norm(x)
+            return x + self.down(F.silu(self.gate(normed)) * self.up(normed))
+
+
 def validate_head(kind: str, residual_layout=RESIDUAL_LAYOUT, readout_gain: float = 1.0) -> None:
     """Refuse an unknown head, a residual layout without a positive width, inner width and block count, or a readout gain
     that is not a finite number >= 0."""
@@ -143,9 +186,9 @@ def apply_mlp_heads(train_cfg: dict) -> None:
 
 def build_head(kind: str, input_dim: int, output_dim: int, hidden_dims, activation: str,
                residual_layout=RESIDUAL_LAYOUT, stream_dim: int | None = None) -> nn.Sequential:
-    """The "layernorm", "residual", "resnet" or "postln" head (the "plain" head is rsl_rl's MLP, built by the model's base
-    class); ``stream_dim``: the resnet / postln stream's start width, the leading columns of the head's input (the
-    recurrent output)."""
+    """The "layernorm", "residual", "resnet", "postln" or a gated head (the "plain" head is rsl_rl's MLP, built by the model's
+    base class); ``stream_dim``: the resnet / postln / gated stream's start width, the leading columns of the head's input
+    (the recurrent output)."""
     if kind == "layernorm":
         layers, width = [], input_dim
         for hidden in (int(width) for width in hidden_dims):
@@ -159,22 +202,28 @@ def build_head(kind: str, input_dim: int, output_dim: int, hidden_dims, activati
         if stream_dim is None or not 0 < stream_dim <= input_dim:
             raise ValueError(f"The {kind} head starts its stream at the recurrent output (a recurrent model's leading "
                              f"input columns); got stream width {stream_dim} of input {input_dim}")
-        widths = [int(stream_dim), *(int(width) for width in hidden_dims)]
-        layer = StreamLayer if kind == "resnet" else PostLNLayer
-        layers = [layer(a, b, activation, extra=input_dim - stream_dim if index == 0 else 0)
-                  for index, (a, b) in enumerate(zip(widths[:-1], widths[1:]))]
-        width = widths[-1]
-        if kind == "resnet":                                  # the postln stream ends in its last layer's LayerNorm
-            layers.append(nn.LayerNorm(width))
+        if kind in GATED_HEADS:
+            width = int(stream_dim)
+            inner = width if kind == "gated" else 64 * math.ceil(8 * width / (3 * 64))
+            layers = [GatedInput(width, input_dim - width), *(GatedBlock(width, inner) for _ in range(GATED_BLOCKS))]
+        else:
+            widths = [int(stream_dim), *(int(width) for width in hidden_dims)]
+            layer = StreamLayer if kind == "resnet" else PostLNLayer
+            layers = [layer(a, b, activation, extra=input_dim - stream_dim if index == 0 else 0)
+                      for index, (a, b) in enumerate(zip(widths[:-1], widths[1:]))]
+            width = widths[-1]
+            if kind == "resnet":                              # the postln stream ends in its last layer's LayerNorm
+                layers.append(nn.LayerNorm(width))
     else:
-        raise ValueError(f"build_head builds the layernorm, residual, resnet and postln heads, not {kind!r}")
+        raise ValueError(f"build_head builds the layernorm, residual, resnet, postln and gated heads, not {kind!r}")
     layers.append(nn.Linear(width, output_dim))
     return nn.Sequential(*layers)
 
 
 def activation_inputs(mlp: nn.Sequential) -> list[nn.Module]:
     """The modules whose outputs enter the head's ELUs, in order: the Linear (plain) or LayerNorm (layernorm) before each
-    activation, each residual block's inner Linear, each resnet stream layer's LayerNorm, each postln layer's tap."""
+    activation, each residual block's inner Linear, each resnet stream layer's LayerNorm, each postln layer's tap; of the
+    gated head each block's gate Linear, whose output enters the SiLU (far below 0 the gate is shut)."""
     layers = list(mlp)
     found = []
     for index, layer in enumerate(layers):
@@ -184,6 +233,8 @@ def activation_inputs(mlp: nn.Sequential) -> list[nn.Module]:
             found.append(layer.norm)
         elif isinstance(layer, PostLNLayer):
             found.append(layer.tap)
+        elif isinstance(layer, GatedBlock):
+            found.append(layer.gate)
         elif isinstance(layer, nn.ELU):
             found.append(layers[index - 1])
     return found
@@ -192,8 +243,8 @@ def activation_inputs(mlp: nn.Sequential) -> list[nn.Module]:
 def hidden_linear_weights(mlp: nn.Sequential) -> list[nn.Parameter]:
     """The head's hidden Linear weights, in module order: every Linear's weight but the output layer's (rsl_rl's hidden
     layers; the residual head's input Linear and block Linears; the resnet / postln stream's branch Linears and
-    projections) -
-    no bias, LayerNorm, embedding or attention parameter (the PPO's head square decay)."""
+    projections; the gated head's input Linear and each block's three) - no bias, LayerNorm, embedding or attention
+    parameter (the PPO's head square decay)."""
     output = mlp[-1]
     return [module.weight for module in mlp.modules() if isinstance(module, nn.Linear) and module is not output]
 
@@ -207,6 +258,11 @@ def head_contract(kind: str, hidden_dims, residual_layout=RESIDUAL_LAYOUT, mlp: 
         width, inner, blocks = residual_layout
         contract.update(width=int(width), inner_width=int(inner), blocks=int(blocks),
                         form="input_linear_then_blocks_x_plus_w2_elu_w1_layernorm_x_then_layernorm_then_output_linear")
+    elif kind in GATED_HEADS:
+        contract.update(width=mlp[0].width, inner_width=mlp[1].gate.out_features, blocks=GATED_BLOCKS,
+                        extra_columns=mlp[0].extra, products="bfloat16",
+                        form=("x0_layernorm_h_t_plus_linear_extra_columns_then_blocks_x_plus_w3_of_silu_w1_layernorm_x_times_"
+                              "w2_layernorm_x_no_bias_then_output_linear_x"))
     else:
         contract["hidden_dims"] = [int(width) for width in hidden_dims]
         if kind == "layernorm":

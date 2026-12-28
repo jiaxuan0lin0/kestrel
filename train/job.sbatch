@@ -10,7 +10,7 @@
 # Options before the file win over its lines.
 
 # ---- 1. What to ask the cluster for ----
-#SBATCH --nodes=4
+#SBATCH --nodes=5
 #SBATCH --gpus-per-node=8
 #SBATCH --cpus-per-gpu=14
 #SBATCH --time=3-00:00:00
@@ -31,7 +31,7 @@
 # ---- 2. What to train ----
 NAME=main                   # the run; its files go to runs/NAME
 UPDATES=200000              # its end, counted from the first start
-ENVS=16384                  # environments per GPU: 16384 on a B300, 8192 on a card with 32 GB
+ENVS=16384                  # environments per GPU: 16384 on a B200 or B300, 8192 on a card with 32 GB
 PLACEMENT=replicated        # every GPU holds all objects; "sharded" divides them, for cards with less memory
 REPO=GayunLam/grasp-pose    # Hugging Face dataset repository of the data
 MAKE_DATA=tabletop          # our target set: its finished steps are downloaded, the others run first (train/PREPARE.md)

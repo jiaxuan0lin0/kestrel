@@ -11,6 +11,10 @@ accumulator. Here:
    rates and shares with their sampled count (EpisodePair: the phase may not have been sampled), a constant;
 3. TargetEpisodeMetrics' fused add (core/rl/target_episode_kernel.py) of the per-target columns.
 
+An episode's metrics are those of its way to its first goal (course/next_goal.py): where another goal follows, ``keep``
+writes its row at that arrival, and the reset takes the kept row instead of the episode's last state (this path only: the
+torch steps read the last state).
+
 The names, their order and the irrelevant-word filter are the torch path's (built once from the same lists). Each
 quantity is the torch step's elementwise result bit for bit (bool and integer columns convert exactly; divisions,
 products and the float32 scalars as PyTorch rounds them; no FMA contraction; the row means over the finger nodes and
@@ -20,6 +24,8 @@ others; the per-target float64 sums within float64 rounding (atomics, as index_a
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 import warp as wp
@@ -41,8 +47,9 @@ wp.set_module_options({"enable_backward": False, "fuse_fp": False})
  Q_CHAIN_MEAN, Q_CHAIN_MAX, Q_FINGERTIP, Q_CONTACT_READY, Q_ESTABLISHED, Q_PHYS_STABLE, Q_BLEND, Q_FULL, Q_REL_HEIGHT,
  Q_THUMB, Q_THUMB_FREE, Q_OOB, Q_ENDED_FINAL, Q_BEST_SE3, Q_BEST_HAND, Q_TARGET_ACTIVE, Q_CLEARANCE, Q_OT_FORCE,
  Q_OT_CONTACT, Q_OT_IMPULSE, Q_HOL_TORQUE_J, Q_HOL_TORQUE_J_POST, Q_HOL_RANGE_J, Q_INIT_POS, Q_INIT_ROT, Q_FIXED_FINAL,
- Q_FIXED_FINAL_ALT, Q_LIFTED, Q_FINAL_BANDS, Q_LIFT_OFF, Q_LIFT_NO_SUCCESS, Q_RISE_CMD, Q_OFF_TABLE_END, Q_CARRIED,
- Q_BEST_RISE, Q_HEIGHT_ERR_END, Q_CONTIGUOUS, Q_START_TIME, Q_AFTER_START, Q_MAX_TILT, Q_HEIGHT_BAND, Q_TWO_WITNESS,
+ Q_FIXED_FINAL_ALT, Q_LIFTED, Q_FINAL_BANDS, Q_LIFT_OFF, Q_LIFT_NO_SUCCESS, Q_OFF_TABLE_END, Q_CARRIED,
+ Q_BEST_RISE, Q_GOAL_POSITION_END, Q_GOAL_ROTATION_END, Q_CONTIGUOUS, Q_START_TIME, Q_AFTER_START, Q_MAX_TILT,
+ Q_GOAL_BAND, Q_TWO_WITNESS,
  Q_WRONG_ANY, Q_EPISODE_STEPS, Q_H0, Q_H, Q_PAID, Q_SOURCE, Q_AT_ZERO, Q_TABLE_DURATION, Q_TABLE_IMPULSE, Q_TABLE_PEAK,
  Q_OBJECT_PEAK, Q_TABLE_EVENTS, Q_CONTACT_FRACTION, Q_QUALIFIED, Q_BEST_CR_QUALITY, Q_BEST_GC_QUALITY,
  Q_STABLE_FRACTION, Q_STABLE, Q_ELIGIBLE, Q_HOL_TORQUE_SHARE_ROW, Q_HOL_RANGE_SHARE_ROW, Q_HOL_FF_RANGE_J,
@@ -134,9 +141,9 @@ def _episode_rows(
     ended_h: wp.array(dtype=wp.int64), ended_h0: wp.array(dtype=wp.int64), ended_paid: wp.array(dtype=wp.int64),
     ended_source: wp.array(dtype=wp.int64),
     # The lift.
-    lifted_off: wp.array(dtype=wp.bool), step_rise: wp.array(dtype=wp.float32),
+    lifted_off: wp.array(dtype=wp.bool), goal_tilt: wp.array(dtype=wp.float32),
     off_table_steps: wp.array(dtype=wp.int64), carried_share: wp.array(dtype=wp.float32),
-    best_rise: wp.array(dtype=wp.float32), height_error: wp.array(dtype=wp.float32),
+    best_rise: wp.array(dtype=wp.float32), goal_error: wp.array2d(dtype=wp.float32),
     events: wp.array2d(dtype=wp.float32), start_time: wp.array(dtype=wp.float32),
     lift_time: wp.array(dtype=wp.float32), max_tilt: wp.array(dtype=wp.float32),
     # The hand over-limit meter and its feedforward bias.
@@ -161,14 +168,18 @@ def _episode_rows(
     paid: wp.array2d(dtype=wp.float32),
     # Constants (float32 as PyTorch converts the Python numbers).
     inverse_nodes: float, inverse_chains: float, metric_joints: wp.array(dtype=wp.int32), bias_dt: float,
-    full_threshold: float, final_hold_row: wp.int64, carry_ticks: wp.int64, height_band: float,
+    full_threshold: float, final_hold_row: wp.int64, carry_ticks: wp.int64, goal_position: float, goal_rotation: float,
     band_low: wp.array(dtype=wp.float32), band_high: wp.array(dtype=wp.float32), min_fingers: int,
     possession_force: float, inverse_confirm: float, inverse_stable: float,
     o_paid: int, o_side: int, o_events: int, o_bands: int, o_joints: int, o_fight: int,
+    # Which environments are asked for, and how many later goals their episode was given before this boundary.
+    asked: wp.array(dtype=wp.bool), given: wp.array(dtype=wp.int64),
     rows: wp.array2d(dtype=wp.float32),
 ):
     i = wp.tid()
     e = ids[i]
+    if not asked[e] or given[e] > wp.int64(0):
+        return
     rows[i, Q_POS] = position[e]
     rows[i, Q_WRIST] = wrist[e]
     rows[i, Q_PALM6] = palm6[e]
@@ -213,20 +224,21 @@ def _episode_rows(
     rows[i, Q_FINAL_BANDS] = flag_t(final_pose_eligible[e])
     rows[i, Q_LIFT_OFF] = flag_t(lifted_off[e])
     rows[i, Q_LIFT_NO_SUCCESS] = flag_t(lifted and not success)
-    rise = step_rise[e]
-    rows[i, Q_RISE_CMD] = wp.where(lifted, rise, 0.0)
     rows[i, Q_OFF_TABLE_END] = flag_t(off_table_steps[e] >= carry_ticks)
     rows[i, Q_CARRIED] = carried_share[e]
     rows[i, Q_BEST_RISE] = best_rise[e]
-    error = height_error[e]
-    rows[i, Q_HEIGHT_ERR_END] = wp.where(lifted, error, 0.0)
+    way = goal_error[e, 0]
+    turn = goal_error[e, 1]
+    rows[i, Q_GOAL_POSITION_END] = wp.where(lifted, way, 0.0)
+    rows[i, Q_GOAL_ROTATION_END] = wp.where(lifted, turn, 0.0)
     rows[i, Q_CONTIGUOUS] = flag_t(ended_contiguous[e])
     rows[i, Q_START_TIME] = wp.where(lifted, start_time[e], 0.0)
     rows[i, Q_AFTER_START] = wp.where(success and lifted, lift_time[e] - start_time[e], 0.0)
     rows[i, Q_MAX_TILT] = max_tilt[e]
-    rows[i, Q_HEIGHT_BAND] = flag_t(lifted and error <= height_band)
+    rows[i, Q_GOAL_BAND] = flag_t(lifted and way <= goal_position and turn <= goal_rotation)
+    tilt = goal_tilt[e]
     for b in range(band_low.shape[0]):
-        band = rise > band_low[b] and rise <= band_high[b] and lifted
+        band = tilt > band_low[b] and tilt <= band_high[b] and lifted
         rows[i, o_bands + 2 * b] = flag_t(band)
         rows[i, o_bands + 2 * b + 1] = flag_t(band and success)
     # The side witnesses of the latest tick (current_reference_side_loads).
@@ -363,8 +375,8 @@ class EpisodeMetricsKernel:
         from manipulation.tasks.kestrel.task.guidance import best_progress
         from manipulation.tasks.kestrel.task.guidance.hand_nodes import FINGERS as FINGER_NAMES
         from manipulation.tasks.kestrel.task.course.ladder import EPISODE_METRIC_FIELDS
-        from manipulation.tasks.kestrel.task.course.lift import EVENT_COLUMNS, LIFT_HEIGHT_BAND_M
-        from manipulation.tasks.kestrel.task.state.task_state import LIFT_RISE_BANDS_M
+        from manipulation.tasks.kestrel.task.course.lift import EVENT_COLUMNS, GOAL_TILT_CLASSES
+        from manipulation.tasks.kestrel.task.course.tolerances import GOAL_FINAL_POSITION_M, GOAL_FINAL_ROTATION_RAD
 
         t = self._tracker = tracker
         self.device = t.final_pose_eligible.device
@@ -373,7 +385,9 @@ class EpisodeMetricsKernel:
         terms = best_progress.TERMS if t.best_progress is not None else ()
         self._metric_joints = torch.tensor([H22_JOINT_NAMES.index(name) for name in HAND_OVER_LIMIT_METRIC_JOINTS],
                                            dtype=torch.int32, device=self.device)
-        bands = LIFT_RISE_BANDS_M
+        # The goal's tilt classes (name, above, up to) [rad].
+        limits = [-math.inf, *(high for _, high in GOAL_TILT_CLASSES)]
+        bands = [(name, low, high) for (name, high), low in zip(GOAL_TILT_CLASSES, limits)]
         self._fingers = tuple(FINGER_NAMES)
         self._events = len(EVENT_COLUMNS)
         o_paid = Q_FIXED
@@ -388,9 +402,14 @@ class EpisodeMetricsKernel:
         self._band_high = torch.tensor([f32(high) for _, _, high in bands], dtype=torch.float32, device=self.device)
         self._no_paid = torch.zeros((t.final_pose_eligible.shape[0], 0), dtype=torch.float32, device=self.device)
         self._no_term = torch.zeros(t.final_pose_eligible.shape[0], dtype=torch.bool, device=self.device)
+        # Every environment, and the rows kept at the first arrivals (``keep``).
+        self._all = torch.ones(t.final_pose_eligible.shape[0], dtype=torch.bool, device=self.device)
+        self._environments = torch.arange(t.final_pose_eligible.shape[0], device=self.device)
+        self._kept = torch.zeros((t.final_pose_eligible.shape[0], self.columns), device=self.device)
         lifecycle = t.lifecycle
         self._constants = (
-            f32(1.0 - 1e-06), int(t._ladder_table.final_hold_row), int(t.lift.carry_ticks), f32(LIFT_HEIGHT_BAND_M),
+            f32(1.0 - 1e-06), int(t._ladder_table.final_hold_row), int(t.lift.carry_ticks),
+            f32(GOAL_FINAL_POSITION_M), f32(GOAL_FINAL_ROTATION_RAD),
             self._band_low, self._band_high, int(POSSESSION_MIN_FINGERS), f32(t.cfg.possession_finger_force_n),
             reciprocal_f32(float(lifecycle.grasp_confirm_steps)), reciprocal_f32(float(lifecycle.grasp_stable_steps)),
             *self._offsets)
@@ -537,16 +556,17 @@ class EpisodeMetricsKernel:
         target[f"final_certificate_{other}_success_rate"] = Q_FIXED_FINAL_ALT
         target.update({"lift_episode_rate": Q_LIFTED, "final_bands_at_end_rate": Q_FINAL_BANDS,
                        "lift_off_rate": Q_LIFT_OFF, "lift_success_rate": Q_ENDED_FINAL,
-                       "lift_no_success_rate": Q_LIFT_NO_SUCCESS, "lift_commanded_rise_m": Q_RISE_CMD,
+                       "lift_no_success_rate": Q_LIFT_NO_SUCCESS,
                        "lift_off_table_at_end_rate": Q_OFF_TABLE_END, "lift_carried_share_at_end": Q_CARRIED,
-                       "lift_best_rise_m": Q_BEST_RISE, "lift_height_error_at_end_m": Q_HEIGHT_ERR_END,
+                       "lift_best_rise_m": Q_BEST_RISE, "lift_goal_position_at_end_m": Q_GOAL_POSITION_END,
+                       "lift_goal_rotation_at_end_rad": Q_GOAL_ROTATION_END,
                        "lift_contiguous_success_rate": Q_CONTIGUOUS})
         target.update({f"lift_{name}": o_events + column for column, name in enumerate(EVENT_COLUMNS)})
         target.update({"lift_start_time_s": Q_START_TIME, "lift_success_after_start_s": Q_AFTER_START,
-                       "lift_max_tilt_rad": Q_MAX_TILT, "lift_height_band_at_end_rate": Q_HEIGHT_BAND})
+                       "lift_max_tilt_rad": Q_MAX_TILT, "lift_goal_band_at_end_rate": Q_GOAL_BAND})
         for band, (name, _, _) in enumerate(bands):
-            target[f"lift_rise_{name}_episode_rate"] = o_bands + 2 * band
-            target[f"lift_rise_{name}_success_rate"] = o_bands + 2 * band + 1
+            target[f"lift_tilt_{name}_episode_rate"] = o_bands + 2 * band
+            target[f"lift_tilt_{name}_success_rate"] = o_bands + 2 * band + 1
         for finger, name in enumerate(FINGER_NAMES):
             target[f"side_realized_{name}_rate"] = o_side + finger
         target["side_two_witness_rate"] = Q_TWO_WITNESS
@@ -593,8 +613,8 @@ class EpisodeMetricsKernel:
             safety.object_peak_force_n, safety.table_contact_events, safety.current_table_contacting,
             ladder.ended_final, ladder.ended_final_contiguous, ladder.ended_h, ladder.ended_h0, ladder.ended_paid,
             ladder.ended_source,
-            lift.lifted_off, lift.episode_step_rise, lift.off_table_steps, lift.carried_share, lift.best_rise,
-            lift.height_error, lift.events, lift.start_time_s, lift.time_s, lift.max_tilt_rad,
+            lift.lifted_off, lift.episode_goal_tilt_rad, lift.off_table_steps, lift.carried_share, lift.best_rise,
+            lift.goal_error, lift.events, lift.start_time_s, lift.time_s, lift.max_tilt_rad,
             hol.torque_cost_s, hol.torque_cost_postlift_s, hol.range_cost_s, hol.ff_range_cost_s, hol.ticks, hol.steps,
             hol.torque_ticks, hol.range_steps, hol.ff_range_steps, hol.u_max, hol.range_sum,
             bias.closed_cost_s, bias.step_cost, bias.bias_joint_ticks, bias.joint_ticks,
@@ -650,14 +670,24 @@ class EpisodeMetricsKernel:
                 and t.lift.events.shape[1] == self._events
                 and sources[-1].shape[1] == self._offsets[1] - self._offsets[0])
 
-    def rows(self, ids: torch.Tensor) -> torch.Tensor:
-        """The ending episodes' (episodes, columns) quantities: one launch (``applies(ids)`` first)."""
+    def _write_rows(self, ids: torch.Tensor, asked: torch.Tensor, rows: torch.Tensor) -> None:
         t = self._tracker
         sources, self._sources_now = self._sources_now, None
-        rows = torch.empty((ids.shape[0], self.columns), dtype=torch.float32, device=self.device)
         self._rows(ids.shape[0], (ids, *sources, reciprocal_f32(float(t.target_node_way_m.shape[1])),
                                   reciprocal_f32(float(t.target_chain_value_m.shape[1])), self._metric_joints,
-                                  self._bias_dt, *self._constants, rows))
+                                  self._bias_dt, *self._constants, asked, t.ladder.ended_given, rows))
+
+    def keep(self) -> None:
+        """Every control step, before the goals are exchanged: the rows of the episodes that reached their first goal at this
+        boundary and are given another one. One launch over every environment, masked."""
+        if self.applies(self._environments):
+            self._write_rows(self._environments, self._tracker.ladder.switch_due, self._kept)
+
+    def rows(self, ids: torch.Tensor) -> torch.Tensor:
+        """The ending episodes' (episodes, columns) quantities: one launch (``applies(ids)`` first), the kept ones where a
+        later goal was given."""
+        rows = self._kept[ids]
+        self._write_rows(ids, self._all, rows)
         return rows
 
     def __call__(self, ids: torch.Tensor, counted: torch.Tensor) -> None:
@@ -683,7 +713,7 @@ class EpisodeMetricsKernel:
         t._env.extras.setdefault("log", {}).update(log)
         # The stage's episode logs (bound by the runner), fed as the torch path feeds them.
         logs = [owner for owner in (t.best_progress.slack_log if t.best_progress is not None else None,
-                                    t.lift_event_log, t.ladder_log) if owner is not None]
+                                    t.lift_event_log, t.goal_log, t.ladder_log) if owner is not None]
         if logs:
             index, weight = row_index(ids), counted.to(torch.float64)
             for owner in logs:

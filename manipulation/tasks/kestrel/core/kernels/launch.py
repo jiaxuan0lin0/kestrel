@@ -89,6 +89,13 @@ class CachedLaunch:
                 self._keys = keys
         launch.launch(self._current_stream())
 
+    def repeat(self, index: int, value) -> None:
+        """The last launch again with ``value`` for its scalar argument ``index``: for a loop over steps, where comparing the
+        other arguments costs more than the launch."""
+        self._launch.set_param_at_index(index, value)
+        self._keys[index] = value
+        self._launch.launch(self._stream)
+
 
 class KernelLaunch:
     """``launch(dim, args)`` on the tensors' device: a CachedLaunch on CUDA, ``wp.launch`` (converting every argument)
@@ -105,8 +112,17 @@ class KernelLaunch:
             return
         if (dim if isinstance(dim, int) else min(dim)) <= 0:
             return
-        inputs = [value if dtype is None else wp.from_torch(value, dtype=dtype, requires_grad=False)
-                  for value, dtype in zip(args, self._array_dtypes)]
+        self._last = dim, [value if dtype is None else wp.from_torch(value, dtype=dtype, requires_grad=False)
+                           for value, dtype in zip(args, self._array_dtypes)]
+        wp.launch(self.kernel, dim=dim, inputs=self._last[1], device=str(self.device))
+
+    def repeat(self, index: int, value) -> None:
+        """CachedLaunch.repeat."""
+        if self._cached is not None:
+            self._cached.repeat(index, value)
+            return
+        dim, inputs = self._last
+        inputs[index] = value
         wp.launch(self.kernel, dim=dim, inputs=inputs, device=str(self.device))
 
 

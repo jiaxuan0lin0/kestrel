@@ -1,4 +1,4 @@
-"""The grasp-keyed ladder sampler on layout T: the stage's reset term hands the sampler the arm's K rows (28; A0 .. A10,
+"""The grasp-keyed ladder sampler on layout T: the stage's reset term hands the sampler the arm's K rows (32; A0 .. A10,
 B0 .. B9, the final hold B10 at 22, the lift rows and 12 at K), its per-grasp reach is (G, K) and an ended episode's
 h - the prefix count of its confirmed rows - raises rows 1 .. h of its grasp, whichever rest mode (row) of the grasp
 it ran. CPU."""
@@ -28,7 +28,7 @@ def _sampler(labels):
                                grasp_of_target=GRASPS)
 
 
-@pytest.mark.parametrize("name,rows,final_hold", [("T", 28, 22)])
+@pytest.mark.parametrize("name,rows,final_hold", [("T", 32, 22)])
 def test_the_grasp_sampler_takes_the_arms_rows_and_an_endings_h_raises_its_grasps_prefix(name, rows, final_hold):
     cfg = KestrelTaskStateCfg()
     cfg.ladder_layout = name

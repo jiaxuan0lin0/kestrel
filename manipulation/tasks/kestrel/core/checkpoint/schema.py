@@ -655,7 +655,20 @@ from dataclasses import dataclass
 # kept, and a resume takes the newest at or before its update). The model file's target_sampler section holds the number
 # of ranks (and the state of a shared sampler). Checkpoints of a multiple of agent.keep_interval updates stay, the
 # others go when the next multiple is written. The training itself is unchanged.
-CHECKPOINT_SCHEMA_VERSION = 223
+# 224 (user 12-27): the lift goes to a goal pose of the object, position and orientation, drawn once per episode
+# (task/course/goal_pose.py), until now to a height. The actor's and the critic's inputs object_goal and object_goal_true (21
+# columns each) take the places of the lift commands; the lift rows, the lift's progress and the critic's lift context read the
+# distance from the goal (task/state/goal_distance.py); the pool stores the goal instead of the height. Fresh training only.
+# 225 (user 12-27): the object's position error [m] and rotation error [rad] from its goal pose take the place of that one
+# distance. Nine lift rows 11, 11.1 .. 11.8 and row 12 (32 rows in all) with tolerances on both that are the same for every
+# goal, from 29.6 cm and 135 deg to 2 cm and 10 deg; those met when B10 is confirmed are passed unpaid. Two progress records at
+# 75 per m and 8 per rad. object_goal and object_goal_true have 18 columns, lift_context 10, all outside the running
+# normalizer. Fresh training only.
+# 226 (user 12-27): eleven goals per episode (task/course/next_goal.py), each paying 100. Where row 12 is confirmed and goals
+# are left, the next one is drawn within 20 cm and 90 deg of the object, row 12 is taken back and the clock is set to its last
+# 3 s; the episode's statistics stay those of its first goal. The critic's lift_context has an eleventh column, the goals still
+# to come. Fresh training only.
+CHECKPOINT_SCHEMA_VERSION = 226
 INFOS_KEY = "kestrel"
 UPSTREAM_KEYS = ("actor_state_dict", "critic_state_dict", "optimizer_state_dict", "iter", "infos")
 CORE_STATE_SECTIONS = ("target_sampler",)

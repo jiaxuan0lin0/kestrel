@@ -313,7 +313,7 @@ def _observations(count, generator, snapshot, true_snapshot):
     policy = torch.randn(count, POLICY_OBSERVATION_DIM, generator=generator)
     policy[:, OBJECT_INDEX_COLUMN] = 0.0
     values = {"policy": policy, "feedforward_command": torch.randn(count, 22, generator=generator),
-              "lift_command": torch.rand(count, 1, generator=generator), SHAPE: torch.randn(count, 30, generator=generator),
+              "object_goal": torch.rand(count, 18, generator=generator), SHAPE: torch.randn(count, 30, generator=generator),
               SPLIT_GROUP: _split_state(count, generator), TEACHER_GROUP: torch.rand(count, 22, generator=generator),
               "course_pose_progress": torch.rand(count, 2, generator=generator)}
     values[GEOMETRY] = snapshot
@@ -322,8 +322,8 @@ def _observations(count, generator, snapshot, true_snapshot):
 
 
 # The actor reads the measured snapshot, the critic the simulated one (each through its own attention readout).
-GROUPS = {"actor": ["policy", "feedforward_command", "lift_command", SHAPE, GEOMETRY, SPLIT_GROUP],
-          "critic": ["policy", "feedforward_command", "lift_command", "course_pose_progress", SHAPE, GEOMETRY_TRUE]}
+GROUPS = {"actor": ["policy", "feedforward_command", "object_goal", SHAPE, GEOMETRY, SPLIT_GROUP],
+          "critic": ["policy", "feedforward_command", "object_goal", "course_pose_progress", SHAPE, GEOMETRY_TRUE]}
 
 
 def _models(obs, seed=0, normalization=True):
@@ -366,10 +366,10 @@ def test_widths_module_layout_and_initialization():
     _attach(table, actor, critic)
     # The policy group (172 model columns, without the age and the reference progress since 12-08); the critic's own
     # readout of the simulated state's tokens.
-    assert actor.lstm.input_size == 172 + 22 + 1 + 30 + 126 == 351
-    assert critic.lstm.input_size == 172 + 22 + 1 + 2 + 30 + 126 == 353
-    assert actor.group_columns[GEOMETRY] == (225, 351) and actor.unnormalized_tail_dim == 22 + 1 + 30 + 126
-    assert critic.attention_group == GEOMETRY_TRUE and critic.group_columns[GEOMETRY_TRUE] == (227, 353)
+    assert actor.lstm.input_size == 172 + 22 + 18 + 30 + 126 == 368
+    assert critic.lstm.input_size == 172 + 22 + 18 + 2 + 30 + 126 == 370
+    assert actor.group_columns[GEOMETRY] == (242, 368) and actor.unnormalized_tail_dim == 22 + 18 + 30 + 126
+    assert critic.attention_group == GEOMETRY_TRUE and critic.group_columns[GEOMETRY_TRUE] == (244, 370)
     assert GEOMETRY not in critic.group_columns and GEOMETRY_TRUE not in actor.group_columns
     module = actor.hand_object_attention
     assert isinstance(module, HandObjectAttention)
@@ -384,11 +384,11 @@ def test_widths_module_layout_and_initialization():
     assert any(name.startswith("hand_object_attention.") for name in names)
     assert not [name for name in actor.state_dict() if name.startswith("hand_object_attention.points")]
     # The 126 LSTM input columns keep the default initialization.
-    assert actor.lstm.weight_ih_l0[:, 225:].abs().sum(0).gt(0).all()
+    assert actor.lstm.weight_ih_l0[:, 242:].abs().sum(0).gt(0).all()
     with torch.no_grad():
         features = actor._fused_features(obs.select(*actor._fused_groups()))
-        torch.testing.assert_close(features[:, 225:], module(snapshot), rtol=0, atol=0)
-        torch.testing.assert_close(features[:, 195:225], obs[SHAPE], rtol=0, atol=0)
+        torch.testing.assert_close(features[:, 242:], module(snapshot), rtol=0, atol=0)
+        torch.testing.assert_close(features[:, 212:242], obs[SHAPE], rtol=0, atol=0)
 
 
 def test_activation_checkpoint_is_exact_and_train_eval_identical():
@@ -631,7 +631,7 @@ def _random_table_and_snapshots(rows, generator, device):
 
 def _fused_and_eager(module, snapshot, weights):
     results = []
-    for forward in (module, module._eager):
+    for forward in (module, lambda snapshot: module.project(module._eager(snapshot))):
         module.zero_grad(set_to_none=True)
         out = forward(snapshot)
         (out * weights).sum().backward()

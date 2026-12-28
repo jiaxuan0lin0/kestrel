@@ -63,7 +63,7 @@ other versions.
 ### 1. Clone the repository with Isaac Lab
 
 ```bash
-git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel.git
+git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel
 cd kestrel
 ```
 

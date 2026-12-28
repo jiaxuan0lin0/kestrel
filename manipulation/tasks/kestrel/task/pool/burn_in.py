@@ -30,9 +30,13 @@ is stored without a change here), as the rollout storage holds them at act time 
 
 The recording lanes (the pool's record slots) keep a device ring of their last D = K + C - 1 + hold + 1 input rows (a
 frame's window is decided ``hold`` steps after its capture, ContinuationPool._record_frames), the h/c of their last
-ceil((K + C) / C) rollout boundaries, and each lane's best frame's window: its steps are copied out of the ring as they
-leave it. No step loops over lanes, steps or groups; the per-step work is a fixed handful of launches and no host
+ceil((K + C + hold) / C) rollout boundaries, and each lane's best frame's window: its steps are copied out of the ring as
+they leave it. No step loops over lanes, steps or groups; the per-step work is a fixed handful of launches and no host
 synchronization.
+
+The boundaries' h/c are stored once: the recorder's ring of frames holds no start memory, a frame that is adopted or staged
+gets it from its boundary then. The window of a frame starts at most K + C - 1 steps before it and the frame is at most
+``hold`` steps old, so that boundary is still among the last ceil((K + C + hold) / C).
 """
 from __future__ import annotations
 
@@ -246,14 +250,15 @@ class BurnIn:
         self.steps, self.cadence, self.hold = int(steps), int(cadence), int(hold)
         self.length = self.steps + self.cadence - 1
         self.depth = self.length + self.hold + 1
-        self.boundaries = -(-(self.steps + self.cadence) // self.cadence)
+        self.boundaries = -(-(self.steps + self.cadence + self.hold) // self.cadence)
         self.lanes = lanes
         self.device = lanes.device
         count = len(lanes) + 1                              # the last slot: a dummy row
-        self.memory_width = sum(2 * model.recurrent_hidden_size for model in self.models)
+        self.memory_width = sum(2 * math.prod(model.memory_shape) for model in self.models)
         zeros = lambda *shape, dtype=torch.float32: torch.zeros(*shape, dtype=dtype, device=self.device)  # noqa: E731
         self.inputs = zeros(self.depth, count, self.layout.width)
         self.snapshots = zeros(self.boundaries, count, self.memory_width)
+        self.snapshot_nonfinite = zeros(self.boundaries, count, dtype=torch.int32)
         self.snapshot_steps = [None] * self.boundaries
         self.boundary = 0
         self.episode_start = zeros(count, dtype=torch.long)
@@ -280,7 +285,8 @@ class BurnIn:
         if boundary:
             slot = self.boundary % self.boundaries
             self.snapshots[slot, :len(self.lanes)] = torch.cat(
-                [value[0, self.lanes] for state in hidden_states for value in state], -1)
+                [value[:, self.lanes].transpose(0, 1).flatten(1) for state in hidden_states for value in state], -1)
+            self.snapshot_nonfinite[slot] = (~torch.isfinite(self.snapshots[slot])).sum(-1)
             self.snapshot_steps[slot] = self.step
             self.boundary += 1
 
@@ -295,18 +301,23 @@ class BurnIn:
             self.best_inputs[rows, position.clamp(0, self.length - 1)] = self.inputs[slot]
         self.inputs[slot, :len(self.lanes)] = self.layout.capture(obs, self.lanes)
 
-    def frame_source(self, slots: torch.Tensor, terminal: bool) -> tuple:
+    def frame_source(self, slots: torch.Tensor, terminal: bool, age: int = 0) -> tuple:
         """The frames of the lanes ``slots`` as the codec's capture reads them (state_gather MEMORY / WINDOW columns):
         (slots, the boundary snapshots, the latest usable snapshot's slot - -1: none - and its step, the lanes' episode
         starts, the frame index) for a pre-step frame (its memory before this act's observation) or a terminal one
-        (after it); frame_memory evaluates the same in torch. The snapshot is chosen on the host (its steps are host
-        ints)."""
-        frame = self.step + int(terminal)
+        (after it), or for the one captured ``age`` steps before it; frame_memory evaluates the same in torch. The snapshot
+        is chosen on the host (its steps are host ints)."""
+        frame = self.step + int(terminal) - age
         latest = (-1, 0)
         for slot, step in enumerate(self.snapshot_steps):
             if step is not None and step <= frame - self.steps and (latest[0] < 0 or step > latest[1]):
                 latest = (slot, step)
         return slots, self.snapshots, latest[0], latest[1], self.episode_start, frame
+
+    def frame_nonfinite(self, source: tuple) -> torch.Tensor | int:
+        """(k,) the non-finite values in the start memory of ``source``'s frames (frame_source)."""
+        slots, _, slot, step, start, _ = source
+        return 0 if slot < 0 else torch.where(start[slots] < step, self.snapshot_nonfinite[slot, slots], 0)
 
     def frame_memory(self, slots: torch.Tensor, terminal: bool) -> tuple[torch.Tensor, torch.Tensor]:
         """The window start h/c (k, memory_width) and the window length (k,) of frames of the lanes ``slots``: a
@@ -362,12 +373,15 @@ class BurnIn:
         sorted_lengths = torch.sort(host_lengths.long(), descending=True, stable=True).values
         states, start = [], 0
         for model in self.models:
-            width = model.recurrent_hidden_size
-            initial = tuple(memory[order, start + k * width:start + (k + 1) * width].unsqueeze(0).contiguous()
-                            for k in range(2))
+            shape = model.memory_shape
+            width = math.prod(shape)
+            initial = tuple(memory[order, start + k * width:start + (k + 1) * width].view(count, *shape).transpose(0, 1)
+                            .contiguous() for k in range(2))
             start += 2 * width
-            features = model._fused_features(groups.select(*model._fused_groups()))
-            padded = features.new_zeros(self.length, count, features.shape[-1])
+            # The target hand's geometry (the surface tokens) is constant over an episode: the restore frame's own.
+            target = model._target_geometry(obs)
+            features = model.memory_inputs(groups.select(*model._fused_groups()), None if target is None else target[ids], lane)
+            padded = features.new_zeros(self.length, count, *features.shape[1:])
             padded[position, inverse[lane]] = features
             packed = pack_padded_sequence(padded[:int(sorted_lengths[0])], sorted_lengths, enforce_sorted=True)
             _, (h, c) = model._run_lstm(packed, initial)

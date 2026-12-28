@@ -17,7 +17,8 @@ from . import contract
 from .pool.runtime import ContinuationPool
 from .guidance.best_progress import ResetSlackLog, best_progress_of
 from .course.ladder import LadderEpisodeLog
-from .course.lift import LiftEventLog
+from .course.lift import GoalLog, LiftEventLog
+from .course.next_goal_log import NextGoalLog
 from .advantage_scale import AdvantageScale, advantage_scale_config
 
 
@@ -264,6 +265,10 @@ class KestrelRunner(StageRunner):
 
         # The episodes' charged RETURNs / DROPs by phase (lift.LiftEventLog: Metrics/lift_events/*; the user 12-07).
         tracker.lift_event_log = LiftEventLog(tracker.lift)
+        # The success by the episode's goal and what is left of the way at the end (lift.GoalLog: Metrics/goal/*).
+        tracker.goal_log = GoalLog(tracker.lift, tracker.ladder, ledger)
+        # The goals after the first one (next_goal_log.NextGoalLog: Metrics/next_goal/*).
+        tracker.next_goal_log = NextGoalLog(tracker)
         # The joint-ticks above the joints' velocity limits (Newton has none: core/sensing/joint_speed_excess.py).
         from manipulation.tasks.kestrel.core.sensing.joint_speed_excess import JointSpeedExcess
 
@@ -272,6 +277,7 @@ class KestrelRunner(StageRunner):
         self.logger.episode_total_accumulators = (tracker.ladder_log, ledger.slack_log, tracker.arm_contacts,
                                                   tracker.start_window, tracker.safety, tracker.table_force_excess,
                                                   OutOfBoundsLog(self._task_env), tracker.lift_event_log,
+                                                  tracker.goal_log, tracker.next_goal_log, self._reset_sampler.goals,
                                                   tracker.contact_sensing, speed_excess)
         from . import metrics
 

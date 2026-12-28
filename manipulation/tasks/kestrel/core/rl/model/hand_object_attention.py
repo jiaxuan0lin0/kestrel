@@ -48,7 +48,8 @@ HAND_OBJECT_ATTENTION_CONFIG = {
 
 
 class HandObjectAttention(nn.Module):
-    """The keypoint-token cross-attention readout (module docstring); ``forward`` maps snapshots (M, 275) to (M, 126)."""
+    """The keypoint-token cross-attention readout (module docstring); ``forward`` maps snapshots (M, 275) to (M, 126).
+    ``output`` 0: no final Linear, for a model whose entity tokens read the keypoints' outputs (entity_tokens.py)."""
 
     def __init__(self, *, kind: str = HAND_OBJECT_ATTENTION_KIND, keypoints: int = 18, levels: int = LEVELS,
                  neighbours: int = NEIGHBOURS, token_features: int = TOKEN_FEATURES, level_embedding_dim: int = 8,
@@ -64,6 +65,7 @@ class HandObjectAttention(nn.Module):
         self.keypoints, self.levels, self.neighbours = keypoints, levels, neighbours
         self.width, self.heads, self.head_dim, self.output_dim = width, heads, width // heads, output
         self.chunk_rows, self.activation_checkpoint = chunk_rows, bool(activation_checkpoint)
+        self.embedding_init_std = embedding_init_std
         self.level_embedding = nn.Parameter(torch.randn(levels, level_embedding_dim) * embedding_init_std)
         self.token_in = nn.Linear(token_features + level_embedding_dim, hidden)
         self.token_out = nn.Linear(hidden, width)
@@ -75,7 +77,7 @@ class HandObjectAttention(nn.Module):
         self.value = nn.Linear(width, width)
         self.output_projection = nn.Linear(width, width)
         self.output_norm = nn.LayerNorm(width)
-        self.project = nn.Linear(keypoints * width, output)
+        self.project = nn.Linear(keypoints * width, output) if output else None
         # Environment data, never a parameter or a checkpoint entry (set_token_table).
         self.register_buffer("points", torch.empty(0, 2048, 3), persistent=False)
         self.register_buffer("normals", torch.empty(0, 2048, 3), persistent=False)
@@ -87,7 +89,7 @@ class HandObjectAttention(nn.Module):
         if points.ndim != 3 or points.shape[1:] != (2048, 3) or normals.shape != points.shape \
                 or scales.shape != points.shape[:1]:
             raise ValueError("The token table must be (objects, 2048, 3) points and normals and (objects,) scales.")
-        like = self.project.weight
+        like = self.keypoint_query
         self.points = points.to(device=like.device, dtype=torch.float32).contiguous()
         self.normals = normals.to(device=like.device, dtype=torch.float32).contiguous()
         self.scales = scales.to(device=like.device, dtype=torch.float32).contiguous()
@@ -141,9 +143,11 @@ class HandObjectAttention(nn.Module):
         return self.output_norm(self.output_projection(attended)).flatten(1)
 
     def forward(self, snapshot: Tensor) -> Tensor:
-        if snapshot.is_cuda:
-            return self.project(self._fused(snapshot))
-        return self._eager(snapshot)
+        return self.project(self.keypoint_outputs(snapshot))
+
+    def keypoint_outputs(self, snapshot: Tensor) -> Tensor:
+        """(M, keypoints x width) every keypoint's normalized attention output, the input of ``project``."""
+        return self._fused(snapshot) if snapshot.is_cuda else self._eager(snapshot)
 
     def _eager(self, snapshot: Tensor) -> Tensor:
         chunks = snapshot.split(self.chunk_rows)
@@ -151,7 +155,7 @@ class HandObjectAttention(nn.Module):
             pooled = [checkpoint(self._pooled, chunk, use_reentrant=False) for chunk in chunks]
         else:
             pooled = [self._pooled(chunk) for chunk in chunks]
-        return self.project(torch.cat(pooled) if len(pooled) > 1 else pooled[0])
+        return torch.cat(pooled) if len(pooled) > 1 else pooled[0]
 
     @torch.no_grad()
     def attention_statistics(self, snapshot: Tensor) -> Tensor:
@@ -177,24 +181,30 @@ STATISTIC_NAMES = ("entropy_over_ln24", "mass_level0", "mass_level1", "mass_leve
 class HandObjectAttentionDiagnostics:
     """Once per PPO update (KestrelPPO): the attention's statistics on a fixed slice of the rollout, the
     module output's per-dimension variance against the actor's other fused inputs', the module's and the LSTM's
-    gradient norms (every optimizer step) and the LSTM input weight norms of the module's 126 columns against the rest;
-    one host read at the end, keys ``hoa/...`` (TensorBoard ``Loss/hoa/...``)."""
+    gradient norms (every optimizer step) and the LSTM input weight norms of the module's columns against the rest;
+    one host read at the end, keys ``hoa/...`` (TensorBoard ``Loss/hoa/...``). With the entity tokens (entity_tokens.py) the
+    module is the attention and the tokens' Transformer together, its columns the Transformer's; with a memory per token no
+    LSTM has such columns, and the outputs' variance and the column norms are left out. With the surface tokens
+    (surface_tokens.py) the attention is theirs of the present hand."""
 
     ROWS = 4096
 
     def __init__(self, actor) -> None:
         self.actor = actor
-        self.module = actor.hand_object_attention
+        surface, tokens = getattr(actor, "surface_tokens", None), getattr(actor, "entity_tokens", None)
+        self.module = actor.hand_object_attention if surface is None else surface.now
+        self.parameters = [*(self.module if surface is None else surface).parameters(),
+                           *(() if tokens is None else tokens.parameters())]
         self._grads: list[Tensor] = []
 
     def record_gradients(self) -> None:
         def norm(parameters):
             grads = [p.grad for p in parameters if p.grad is not None]
             if not grads:
-                return torch.zeros((), device=self.module.project.weight.device)
+                return torch.zeros((), device=self.module.keypoint_query.device)
             return torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))
 
-        self._grads.append(torch.stack((norm(self.module.parameters()), norm(self.actor.lstm.parameters()))))
+        self._grads.append(torch.stack((norm(self.parameters), norm(self.actor.lstm.parameters()))))
 
     @torch.no_grad()
     def finish_update(self, observations) -> dict[str, float]:
@@ -204,23 +214,20 @@ class HandObjectAttentionDiagnostics:
         lanes = max(1, min(observations.batch_size[1], self.ROWS // steps))
         rows = observations[:, :lanes].reshape(-1)
         statistics = self.module.attention_statistics(rows[group])
-        fused = actor._fused_features(rows.select(*actor._fused_groups()))
-        start, end = actor.group_columns[group]
-        variance = fused.var(dim=0, unbiased=False)
-        mine, other = variance[start:end].mean(), torch.cat((variance[:start], variance[end:])).mean()
-        weight = actor.lstm.weight_ih_l0
-        columns = weight.norm(dim=0)
-        own, rest = columns[start:end].mean(), torch.cat((columns[:start], columns[end:])).mean()
-        grads = torch.stack(self._grads).mean(0) if self._grads else torch.zeros(2, device=weight.device)
+        grads = torch.stack(self._grads).mean(0) if self._grads else statistics.new_zeros(2)
         self._grads = []
-        values = torch.cat((statistics, torch.stack((mine, other, mine / other.clamp_min(1e-12), grads[0], grads[1],
-                                                     grads[0] / grads[1].clamp_min(1e-12), own, rest,
-                                                     own / rest.clamp_min(1e-12)))))
-        names = [f"hoa/attention_{name}" for name in STATISTIC_NAMES] + [
-            "hoa/output_variance", "hoa/other_input_variance", "hoa/output_to_other_variance",
-            "hoa/grad_norm_module", "hoa/grad_norm_lstm", "hoa/grad_norm_module_to_lstm",
-            "hoa/lstm_column_norm_module", "hoa/lstm_column_norm_other", "hoa/lstm_column_norm_module_to_other"]
-        return dict(zip(names, values.double().cpu().tolist()))
+        values = {f"hoa/attention_{name}": value for name, value in zip(STATISTIC_NAMES, statistics)}
+        values.update({"hoa/grad_norm_module": grads[0], "hoa/grad_norm_lstm": grads[1],
+                       "hoa/grad_norm_module_to_lstm": grads[0] / grads[1].clamp_min(1e-12)})
+        if actor.attention_dim:
+            fused = actor._fused_features(rows.select(*actor._fused_groups()), actor._target_geometry(rows))
+            start, end = actor.group_columns[group]
+            for name, columns in (("hoa/{}_variance", fused.var(dim=0, unbiased=False)),
+                                  ("hoa/lstm_column_norm_{}", actor.lstm.weight_ih_l0.norm(dim=0))):
+                own, other = columns[start:end].mean(), torch.cat((columns[:start], columns[end:])).mean()
+                words = ("output", "other_input", "output_to_other") if "variance" in name else ("module", "other", "module_to_other")
+                values.update(zip(map(name.format, words), (own, other, own / other.clamp_min(1e-12))))
+        return dict(zip(values, torch.stack(list(values.values())).double().cpu().tolist()))
 
 
 def apply_hand_object_attention(train_cfg: dict) -> None:

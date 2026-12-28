@@ -84,6 +84,8 @@ def _capture(
     snapshot_step: wp.int64,
     episode_start: wp.array(dtype=wp.int64),
     frame: wp.int64,
+    skip_from: int,
+    skip: int,
     paged: int,
     out_rows: wp.array(dtype=wp.int64),
     page_counter: wp.array(dtype=wp.int64),
@@ -92,7 +94,10 @@ def _capture(
     nonfinite: wp.array(dtype=wp.int32),
     inexact: wp.array(dtype=wp.int32),
 ):
-    i, c = wp.tid()
+    i, place = wp.tid()
+    c = place
+    if place >= skip_from:
+        c = place + skip
     env = ids[i]
     mode = column_mode[c]
     element = column_element[c]
@@ -139,9 +144,9 @@ def _capture(
         wp.atomic_add(nonfinite, i, 1)
     if paged != 0:
         row = out_rows[i]
-        out[int(page_counter[row] % pages), int(row), c] = value
+        out[int(page_counter[row] % pages), int(row), place] = value
     else:
-        out[0, i, c] = value
+        out[0, i, place] = value
 
 
 @wp.kernel
@@ -421,8 +426,10 @@ class FrameGather:
     # -- capture and restore ------------------------------------------------------------------------------------------
 
     def capture(self, ids: torch.Tensor, columns: int, out: torch.Tensor, nonfinite: torch.Tensor,
-                inexact: torch.Tensor, memory: tuple | None = None, pages: tuple | None = None) -> None:
-        """Rows ``ids`` (k,) int64 of the first ``columns`` columns into ``out`` (k, columns) float32 - or, with
+                inexact: torch.Tensor, memory: tuple | None = None, pages: tuple | None = None,
+                skipped: tuple[int, int] = (0, 0)) -> None:
+        """Rows ``ids`` (k,) int64 of the first ``columns`` columns - without the ``skipped`` = (first, count) ones - into
+        ``out`` (k, columns) float32 - or, with
         ``pages`` = (rows (k,) int64, counter (R,) int64, modulo), into ``out`` (modulo, R, >= columns) at
         [counter[rows[i]] % modulo, rows[i]] (a ring of frames); ``nonfinite`` (k,) int32 zeroed here, each row's
         non-finite column count; ``inexact`` (width,) int32 set where an exact column's value is no float32 integer.
@@ -449,7 +456,7 @@ class FrameGather:
             ids, t["column_field"], t["column_element"], t["column_mode"], t["column_axis"], t["column_exact"],
             t["field_address"], t["field_dtype"],
             t["field_size"], t["env_stride"], t["ring_rows"], t["ring_stride"], t["ring_width"], self.origins, start,
-            int(self.count()), lanes, snapshots, int(snapshot), int(snapshot_step), episode_start, int(frame), paged,
+            int(self.count()), lanes, snapshots, int(snapshot), int(snapshot_step), episode_start, int(frame), *skipped, paged,
             pages[0], pages[1], int(pages[2]), out, nonfinite, inexact))
 
     def restore(self, ids: torch.Tensor, packed: torch.Tensor) -> None:

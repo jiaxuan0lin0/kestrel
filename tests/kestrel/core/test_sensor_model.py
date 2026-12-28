@@ -17,7 +17,6 @@ import warp as wp
 from manipulation.tasks.kestrel.core.control.actions import BaseDeltaPoseAction
 from manipulation.tasks.kestrel.core.sensing import sensor_kernels
 from manipulation.tasks.kestrel.core.sensing.sensor_model import SensorModelAction, SensorModelActionCfg
-from tests.kestrel.task.ladder_helpers import lift_band
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="The sensor model's kernels run on CUDA.")
 
@@ -516,51 +515,46 @@ def test_a_lost_frame_keeps_the_last_visible_one():
 
 
 @cuda
-def test_zero_draws_give_the_actor_the_critics_lift_command_bit_for_bit():
-    """The lift command's two copies (Kestrel observations.LiftCommand: the actor's (T - its measured object
-    height) / 30 cm, the critic's against the simulated height, the same exact T stored at C; the user 11-28) with every
-    sensing model on and zero draws: equal bit for bit at every step and across an episode start, and the one launch
-    equals the torch column."""
-    from manipulation.tasks.kestrel.task.course.lift import LiftState
-    from manipulation.tasks.kestrel.task.mdp.observations import LiftCommand
+def test_zero_draws_give_the_actor_the_critics_goal_errors_bit_for_bit():
+    """The goal group's two copies (Kestrel mdp/object_goal.py: the way left of the object and of the palm, the actor's from
+    its measured object and palm, the critic's from the simulated ones, to the same goal) with every sensing model on and zero
+    draws: equal bit for bit at every step and across an episode start."""
+    from manipulation.tasks.kestrel.core.kernels.launch import KernelLaunch
+    from manipulation.tasks.kestrel.task.mdp.object_goal import ObjectGoalObservation, _object_goal
 
     scripted = Scripted()
     term = _term(scripted, hand_action_delay_ticks=(0, 6), arm_action_delay_ticks=(0, 8),
                  proprioception_delay_ticks=(0, 6), object_pose_delay_ticks=(0, 36), end_effector_body_name="link8")
     zero = dict(hand_action_delay=0, arm_action_delay=0, proprioception_delay=0, object_pose_delay=0)
     term.set_episode_draws(None, **zero)
+    generator = torch.Generator(device="cuda").manual_seed(8)
+
+    def poses():
+        return torch.cat((torch.randn(N, 3, generator=generator, device="cuda"), _unit_quaternions(N, generator)), -1)
+
     # The policy's frame is the recorded one: the object's surface centroid is its origin.
-    term._object_frames = SimpleNamespace(object_pose=lambda pose, measured: pose)
+    recorded = (*(torch.zeros(N, dtype=torch.int32, device="cuda") for _ in range(2)), torch.zeros(N, 3, device="cuda"),
+                torch.zeros(1, 3, device="cuda"), torch.ones(1, device="cuda"), torch.tensor([[0.0, 0.0, 0.0, 1.0]], device="cuda"))
+    term._object_frames = SimpleNamespace(object_pose=lambda pose, measured: pose, arguments=lambda: recorded)
     loop = Loop(term, scripted)
-    lift = LiftState(N, "cuda", 1 / 240, hold_steps=48, carry_ticks=12, control_ticks=DECIMATION)
-    every_other = torch.arange(N, device="cuda") % 2 == 0
-    lift_band(lift, slice(None), every_other)
-    everyone = torch.arange(N, device="cuda")
-
-    class Tracker:
-        lift_object_height_m = property(lambda self: scripted.object.data.root_link_pose_w.torch[:, 2])
-
-    tracker = Tracker()
-    tracker.lift = lift
-    command = LiftCommand.__new__(LiftCommand)
-    command._tracker, command._kernel, command._sensors = tracker, None, term
+    target = poses()
+    goal = ObjectGoalObservation.__new__(ObjectGoalObservation)
+    vars(goal).update(
+        _tracker=SimpleNamespace(lift=SimpleNamespace(goal_pose_w=poses()), final_target_palm_position_object=target[:, :3].contiguous(),
+                                 final_target_palm_quaternion_object=target[:, 3:].contiguous()),
+        _sensors=term, _robot=SimpleNamespace(data=SimpleNamespace(root_link_pose_w=SimpleNamespace(torch=poses()))),
+        _out=torch.zeros(N, ObjectGoalObservation.feature_dim, device="cuda"), _launch=KernelLaunch(_object_goal, "cuda"))
+    seen = []
     for step in range(8):
         loop.step()
-        true_height = scripted.object.data.root_link_pose_w.torch[:, 2]
-        if step == 0:                                   # the episode start
-            lift.bind_targets(everyone, true_height)
         if step == 4:                                   # some episodes start again
             ids = torch.arange(1, N, 3, device="cuda")
             term.reset(ids)
             term.set_episode_draws(ids, **zero)
-            lift.bind_targets(ids, true_height[ids])
-        if step in (2, 6):                              # B10 confirmed: the lift starts (T stays the start's)
-            lift.start_lift(every_other, true_height, torch.tensor([[0.0, 0.0, 0.0, 1.0]], device="cuda").expand(N, 4))
-        actor, critic = command(None, measured=True).clone(), command(None, measured=False).clone()
+        actor, critic = goal(None, measured=True).clone(), goal(None, measured=False).clone()
         assert term.records and torch.equal(actor, critic)
-        # The one launch is the torch column's float32 operations.
-        assert torch.equal(critic, LiftCommand.torch_columns(lift.height_target, true_height))
-        assert critic.shape == (N, 1)
+        seen.append(critic)
+    assert all(bool((a != b).any(1).all()) for a, b in zip(seen, seen[1:]))        # the scripted state moves at every step
 
 
 @cuda

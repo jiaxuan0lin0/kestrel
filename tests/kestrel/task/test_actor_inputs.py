@@ -16,7 +16,7 @@ def _terms(group) -> dict:
 
 
 def _groups(observations) -> dict:
-    return {name: group for name, group in vars(observations).items() if _terms(group)}
+    return {name: group for name, group in vars(observations).items() if group is not None and _terms(group)}
 
 
 def test_the_actor_reads_no_pose_age_and_the_critic_reads_it_once():

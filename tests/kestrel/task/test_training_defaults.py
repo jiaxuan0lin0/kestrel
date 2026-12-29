@@ -52,7 +52,7 @@ def test_the_actors_lstm_follows_the_kl_rate():
     agent = KestrelRunnerCfg().to_dict()
     algorithm = agent["algorithm"]
     assert agent["actor_lstm_learning_rate"] is None and algorithm["learning_rate"] == 3e-4
-    assert algorithm["epoch_start_learning_rate"] == 1e-4 and algorithm["epoch_max_learning_rate"] == 5e-4
+    assert algorithm["epoch_start_learning_rate"] == 1e-4 and algorithm["epoch_max_learning_rate"] == 1e-2
     assert agent["actor_lstm_rate_ratio"] == 1.0
 
 

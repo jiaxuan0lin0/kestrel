@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import math
 
 import pytest
 import torch
@@ -79,14 +78,14 @@ def test_by_default_the_actors_lstm_follows_the_kl_rate_up_to_its_bound(monkeypa
     _, agent = resolve_task_config(TASK_ID, "rsl_rl_cfg_entry_point", overrides=[])
     names = ("epoch_start_learning_rate", "epoch_min_learning_rate", "epoch_max_learning_rate")
     settings = {name: getattr(agent.algorithm, name) for name in names}
-    assert agent.actor_lstm_learning_rate is None and list(settings.values()) == [1e-4, 1e-6, 1e-2]
+    assert agent.actor_lstm_learning_rate is None and list(settings.values()) == [1e-4, 1e-6, 5e-4]
     alg, layout = _fixed_rate_alg(agent.actor_lstm_learning_rate, epoch_kl_threshold=1e12, **settings)
-    steps = [step for _ in range(8) for step in _step_groups(alg, layout)[0]]
+    steps = [step for _ in range(3) for step in _step_groups(alg, layout)[0]]
     rates = [step["actor"][0] for step in steps]
-    assert rates[0] == 1e-4 and rates[-1] == 1e-2 == alg.learning_rate     # the KL rule reached the bound and stayed
+    assert rates[0] == 1e-4 and rates[-1] == 5e-4 == alg.learning_rate     # the KL rule reached the bound and stayed
     per_rate, total = KAPPA * 3.0 * alg.actor.lstm.hidden_size, 0.0
     for step, rate in zip(steps, rates):
-        total -= math.log1p(-per_rate * rate ** 2)
+        total += per_rate * rate ** 2
         assert "actor_lstm_vectors" not in step and step["actor_lstm"] == (rate, {per_rate: pytest.approx(total, rel=1e-5)})
 
 

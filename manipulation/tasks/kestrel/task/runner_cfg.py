@@ -182,7 +182,8 @@ class KestrelRunnerCfg(RunnerCfg):
         configure_recurrent_runner_cfg(self, critic_bypass_groups=("contact_memory_context", "fall_clawback_context"))
         # The big-net recipe (user 12-19, see above): 1024-1024-512-512 plain heads (the gated ones are as wide as the
         # tokens' readout, 1024) on the actor and the critic, the actor's rate moved once
-        # per epoch on the ranks' mean epoch KL (rl_games' rule: threshold 0.016, at most 1e-2).
+        # per epoch on the ranks' mean epoch KL (rl_games' rule, threshold 0.016), at most 5e-4: a safeguard, the token
+        # network has stayed below 3.4e-4 (rl_games: 1e-2).
         self.actor.hidden_dims = [1024, 1024, 512, 512]
         self.critic.hidden_dims = [1024, 1024, 512, 512]
         # Neither role normalizes its LSTM output.
@@ -195,7 +196,7 @@ class KestrelRunnerCfg(RunnerCfg):
         self.critic.recurrent_closed_gate_coef = 1.0e-4
         self.algorithm.kl_schedule = "epoch_mean"
         self.algorithm.epoch_kl_threshold = 0.016
-        self.algorithm.epoch_max_learning_rate = 1e-2
+        self.algorithm.epoch_max_learning_rate = 5e-4
         self.algorithm.learning_rate_ceiling = 0.01
         self.algorithm.num_learning_epochs = 2
         # The bounds loss (12-11, the user: c1 1e-4 over the arm and hand net-drive mean latents beyond 1.1, c2 1e-3 on

@@ -73,25 +73,11 @@ def token_decay_sizes(model: nn.Module) -> dict[str, float | Tensor]:
     return sizes
 
 
-class TokenSquareDecay:
-    """W <- W * (1 - kappa * (rate / size at the start)^2) for one network's ``token_decay_sizes``, in place. Without other
-    forces than Adam's a weight rests at sqrt(c / (2 kappa)) of its start whatever the rate, c being how fast it grows."""
-
-    def __init__(self, model: nn.Module, kappa: float) -> None:
-        self.kappa = float(kappa)
-        self.sizes = token_decay_sizes(model)
-        parameters = dict(model.named_parameters())
-        plain = [name for name, size in self.sizes.items() if not isinstance(size, Tensor)]
-        self._weights = [parameters[name] for name in plain]
-        self._per_rate = [self.kappa / self.sizes[name] ** 2 for name in plain]
-        self._rows = [(parameters[name], self.kappa / size.to(parameters[name]) ** 2)
-                      for name, size in self.sizes.items() if isinstance(size, Tensor)]
-
-    @torch.no_grad()
-    def shrink(self, rate: float) -> None:
-        torch._foreach_mul_(self._weights, [1.0 - per_rate * rate ** 2 for per_rate in self._per_rate])
-        for weight, per_rate in self._rows:
-            weight.mul_(1.0 - per_rate * rate ** 2)
-
-    def contract(self) -> dict:
-        return {"kappa": self.kappa, "parameters": sorted(self.sizes)}
+def token_decay_weights(model: nn.Module) -> list[tuple[Tensor, float]]:
+    """What the token decay shrinks, each with its rms at the start: the parameters, and of the tokens' joint matrices every
+    token's own part, a view."""
+    parameters, weights = dict(model.named_parameters()), []
+    for name, size in token_decay_sizes(model).items():
+        weight = parameters[name].detach()
+        weights += zip(weight, size.flatten().tolist(), strict=True) if isinstance(size, Tensor) else [(weight, size)]
+    return weights

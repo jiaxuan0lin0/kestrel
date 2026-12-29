@@ -364,7 +364,7 @@ Source: `runner_cfg.py`, `core/rl/`.
 | Critic learning rate | 3e-4, fixed |
 | Actor learning rate | starts at 1e-4, within 1e-6 to 1e-2; follows the mean KL of an epoch (threshold 0.016) |
 | Bounds loss | 1e-4 on action means beyond 1.1, 1e-3 on commands that the controller discards |
-| Weight decay | proportional to the squared learning rate, on the LSTM matrices and the hidden layers of the output blocks (factor 0.04 for the actor, 0.08 for the critic) and on the layer that joins the tokens for the output blocks (0.04) (`agent.*_square_decay`); optional, off by default, on all other matrices of the tokens and the Transformer (`agent.actor_token_square_decay`, `agent.critic_token_square_decay`) |
+| Weight decay | proportional to the squared learning rate, on every matrix of the tokens, the Transformer, the LSTMs and the output blocks: factor 0.04 for the actor, 0.08 for the critic, 0.04 for the layer that joins the tokens for the output blocks (`agent.*_square_decay`). Not on biases, norms, the output layer and the learned vectors that start near 1 (`core/rl/model/token_decay.py`). Small shares are summed in float64 before they reach the weights (`core/rl/square_decay.py`) |
 
 **Exploration blocks (SAPG).** The environments are split into four equal blocks. All blocks share the networks and differ in
 a learned block embedding and in their entropy coefficients. Each block trains on its own samples. Playback uses the last

@@ -23,11 +23,11 @@ columns.
 
 * "one": the ``output`` columns are part of the input of the model's one LSTM, in the place of the hand-object attention's own
   readout; the other inputs still enter the LSTM directly too, and the critic's privileged inputs only there.
-* "each": every token has an LSTM of its own, as wide as the token, between the first half of the layers and the second
-  (recurrent.py), and the ``output`` columns go to the head. Nothing else reaches the memories or the head, so every input column
-  is in exactly one token: the critic has tokens of its privileged groups too (PRIVILEGED_TOKENS). What the second half reads of
-  a token x and its memory's output m: m, x + m (recurrent.py), or with ``fusion`` (agent.entity_memory_fusion, both networks)
-  x and m joined by a gated MLP (MemoryFusion).
+* "each": every token has an LSTM of its own, as wide as the token (recurrent.py), behind the first ``before_layers`` of the
+  layers (agent.entity_token_layers_before; by default half of them), and the ``output`` columns go to the head. Nothing else
+  reaches the memories or the head, so every input column is in exactly one token: the critic has tokens of its privileged groups
+  too (PRIVILEGED_TOKENS). What the later layers read of a token x and its memory's output m: m, x + m (recurrent.py), or with
+  ``fusion`` (agent.entity_memory_fusion, both networks) x and m joined by a gated MLP (MemoryFusion).
 
 The object's surface: the fingers' and the palm's tokens read their three keypoints' outputs of the hand-object attention
 (hand_object_attention.py); or, with agent.entity_surface_tokens, every layer reads the surface tokens (surface_tokens.py) as
@@ -172,7 +172,8 @@ def _run_layers(x: Tensor, surface: Tensor | None, *layers: EntityLayer) -> Tens
 @functools.cache
 def _compiled_layers():
     """``_run_layers`` compiled: one graph per number of layers, shape and gradient mode, whichever the layers are. The two roles'
-    numbers of tokens, two chunk sizes and three modes (inference, no gradients, gradients) make 12, above torch's limit of 8."""
+    numbers of tokens, two chunk sizes and three modes (inference, no gradients, gradients) make 12, above torch's limit of 8, and
+    24 with unequal numbers of layers before and after the memories."""
     torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 32)
     return torch.compile(_run_layers, fullgraph=True, dynamic=False)
 
@@ -207,7 +208,7 @@ class EntityTokens(nn.Module):
     """The tokens' Transformer (module docstring): ``forward`` maps the fused columns (M, ``inputs``) and what the tokens read of
     the object's surface to (M, ``output``) - ``keypoints`` (M, keypoints x ``keypoint_width``), the attention's outputs, or
     ``surface``, the surface tokens by chunk (surface_chunks). With a memory per token the memories run between its two parts:
-    ``before``, (M, tokens, width), the tokens and the first half of the layers, and ``after``, the second half and the
+    ``before``, (M, tokens, width), the tokens and the first ``before_layers`` layers, and ``after``, the other layers and the
     projection, with ``fusion`` behind the fusion of the tokens and their memories.
 
     ``columns``: the fused columns of every token; ``keypoints``: the keypoints of every leading token, equally many each (none
@@ -217,7 +218,7 @@ class EntityTokens(nn.Module):
     def __init__(self, inputs: int, columns: list[list[int]], keypoints: list[list[int]], keypoint_width: int, *, kind: str,
                  layers: int, width: int, head_dim: int, output: int, scale_init: float, dtype: str, chunk_rows: int,
                  activation_checkpoint: bool, compiled: bool, memory: str = "one", surface: bool = False,
-                 fusion: bool = False) -> None:
+                 fusion: bool = False, before_layers: int | None = None) -> None:
         super().__init__()
         if kind != ENTITY_TOKENS_KIND:
             raise ValueError(f"Unknown entity token kind {kind!r}.")
@@ -225,14 +226,19 @@ class EntityTokens(nn.Module):
             raise ValueError(f"The entity tokens' width {width} must be a multiple of the head width {head_dim}.")
         if dtype not in ("float32", "bfloat16"):
             raise ValueError(f"The entity tokens' matrix products run in float32 or bfloat16, not {dtype!r}.")
-        if memory == "each" and layers % 2:
-            raise ValueError(f"A memory per token stands between two halves of the layers; got {layers} layers.")
+        if before_layers is None:
+            if memory == "each" and layers % 2:
+                raise ValueError(f"A memory per token stands between two halves of the layers; got {layers} layers.")
+            before_layers = layers // 2 if memory == "each" else layers
+        elif memory != "each" or not 0 < before_layers < layers:
+            raise ValueError(f"agent.entity_token_layers_before places the memories of the tokens between the {layers} layers; "
+                             f"got {before_layers} with memory {memory!r}.")
         if fusion and memory != "each":
             raise ValueError("The entity tokens are fused with memories of their own: agent.entity_token_memory=each.")
         self.dtype, self.width, self.output, self.keypoint_width = dtype, width, output, keypoint_width
         self.chunk_rows, self.activation_checkpoint, self.compiled = chunk_rows, activation_checkpoint, compiled
         # The layers of ``before``; with one memory behind all of them ``forward`` runs both parts as one.
-        self.before_layers = layers // 2 if memory == "each" else layers
+        self.before_layers = before_layers
         self.whole_stages = memory == "each"
         # Column ``inputs`` is a zero behind the fused ones (_tokens).
         slots = max(len(token) for token in columns)
@@ -410,9 +416,10 @@ def build_entity_tokens(model) -> EntityTokens:
 
 
 def apply_entity_tokens(train_cfg: dict) -> None:
-    """agent.entity_token_layers / _width / _compile / _memory and agent.entity_memory_fusion: with layers, the entity tokens read
-    both models' hand-object attention in place of its own readout (after apply_hand_object_attention, before the models are
-    built). agent.micro_batches: the update has a part of a minibatch in memory at a time and keeps the tokens' activations."""
+    """agent.entity_token_layers / _layers_before / _width / _compile / _memory and agent.entity_memory_fusion: with layers, the
+    entity tokens read both models' hand-object attention in place of its own readout (after apply_hand_object_attention, before
+    the models are built). agent.micro_batches: the update has a part of a minibatch in memory at a time and keeps the tokens'
+    activations."""
     from ..runner_cfg import TRUE_STATE_GROUPS
 
     if not train_cfg.get("entity_token_layers", 0):
@@ -425,6 +432,8 @@ def apply_entity_tokens(train_cfg: dict) -> None:
                                             "width": width, "compiled": train_cfg["entity_token_compile"], "memory": memory,
                                             "fusion": train_cfg["entity_memory_fusion"],
                                             "activation_checkpoint": train_cfg["micro_batches"] == 1, "goal_group": goal_group}
+        if train_cfg["entity_token_layers_before"]:
+            train_cfg[role]["entity_tokens"]["before_layers"] = train_cfg["entity_token_layers_before"]
         train_cfg[role]["hand_object_attention"]["output"] = 0
         if memory == "each":
             train_cfg[role]["recurrent_hidden_size"] = width

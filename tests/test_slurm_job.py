@@ -152,7 +152,7 @@ def test_the_file_to_submit_gives_its_settings_and_the_arguments_after_it(job):
     assert (state / "launched").read_text().splitlines() == [
         "--name main --updates 200000 --envs 16384 --name x --resume -- "
         "--target-set tabletop_restmodes env.object_placement=replicated --seed 1"] * 2
-    assert (state / "setup").read_text() == "--repo GayunLam/grasp-pose --prepared\n"
+    assert (state / "setup").read_text() == "--repo GayunLam/archive-0417 --prepared\n"
     assert (state / "prepared").read_text() == "--name tabletop\n"
 
 

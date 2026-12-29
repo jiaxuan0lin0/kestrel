@@ -4,11 +4,11 @@ For everyone who trains or plays a policy, or wants to know what a file is for. 
 
 ```bash
 export KESTREL_DATA=<directory>       # without it: data/ in the repository
-train/setup.sh --prepared --repo GayunLam/grasp-pose
+train/setup.sh --prepared --repo GayunLam/archive-0417
 train/prepare.sh --name tabletop       # makes the tables that are not finished
 ```
 
-The data are a public [dataset on Hugging Face](https://huggingface.co/datasets/GayunLam/grasp-pose).
+The data are a public [dataset on Hugging Face](https://huggingface.co/datasets/GayunLam/archive-0417).
 
 ## What is in git and what is not
 

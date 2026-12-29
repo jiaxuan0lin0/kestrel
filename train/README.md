@@ -4,7 +4,7 @@ For everyone who starts a training, on one GPU, one machine or many. On a Slurm 
 fresh clone to the trained policy ([details](#3-train)):
 
 ```bash
-git clone https://github.com/jiaxuan0lin0/kestrel && cd kestrel
+git clone https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
 # set the nodes, GPUs, time and name at the top of train/job.sbatch, then
 sbatch train/job.sbatch
 ```
@@ -31,7 +31,7 @@ train/launch.sh --name first --updates 200000 -- --target-set tabletop_restmodes
 ## 1. Install
 
 ```bash
-git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel && cd kestrel
+git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel.git && cd kestrel
 uv sync --extra cu130
 source .venv/bin/activate      # do not use `uv run`: without --extra cu130 it replaces PyTorch
 ```
@@ -44,7 +44,7 @@ error and train differently. Requirements and known problems: [docs/INSTALL.md](
 
 ```bash
 export KESTREL_DATA=/fast/disk/kestrel_data    # without it: data/ in this repository
-train/setup.sh --prepared --repo GayunLam/grasp-pose    # objects, target grasps and the finished tables, 28 GB
+train/setup.sh --prepared --repo GayunLam/archive-0417  # objects, target grasps and the finished tables, 28 GB
 train/prepare.sh --name tabletop                        # makes the other tables, on all GPUs of this machine
 python train/check_environment.py
 ```
@@ -79,7 +79,7 @@ on another:
 
 ```bash
 sbatch --nodes=8 --gpus=45 --cpus-per-gpu=14 --time=3-00:00:00 \
-    train/slurm.sh --repo GayunLam/grasp-pose --make-data tabletop --name big --updates 200000 --envs 16384
+    train/slurm.sh --repo GayunLam/archive-0417 --make-data tabletop --name big --updates 200000 --envs 16384
 ```
 
 The job writes `slurm-kestrel-<job>.out` and goes through these steps:
@@ -95,7 +95,7 @@ The job writes `slurm-kestrel-<job>.out` and goes through these steps:
 - **To finish our data in the job**, add `--make-data tabletop`. The job downloads the finished steps of [PREPARE.md](PREPARE.md),
   runs the others on all its GPUs, and trains on the result. With `--data-only` it stops before the training.
 - **To train on grasps of your own**, add `--make-data my_set --grasps <folder>`. The job then runs all steps.
-- **Where compute nodes have no internet access**, run `train/setup.sh --prepared --repo GayunLam/grasp-pose` on the login
+- **Where compute nodes have no internet access**, run `train/setup.sh --prepared --repo GayunLam/archive-0417` on the login
   node first (`--source --dexonomy` instead of `--prepared` for grasps of your own) and submit the same job afterwards.
 - A partition or an account goes into `job.sbatch`, or before `train/slurm.sh`.
 

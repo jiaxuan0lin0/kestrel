@@ -119,7 +119,8 @@ class KestrelRunnerCfg(RunnerCfg):
     # enabled False (12-09 ablation; the default since the Newton line, user 12-19): no conditional advantage scale
     # (advantage_scale.py).
     advantage_scale: dict = {"enabled": False, **asdict(AdvantageScaleConfig())}  # noqa: RUF012 - configclass copies it
-    # The square decay (kappa) of the LSTM matrices, the heads' hidden weights and the attention's project weights. The
+    # The square decay (kappa) of the LSTM matrices, the heads' hidden weights, the attention's project weights and every other
+    # matrix of the tokens and their Transformer layers (user 12-29; core/rl/model/token_decay.py). The
     # critic's is twice the actor's: its learning rate is fixed and its weights grew more. The split head has its own
     # (D2RecurrentPointNetModelCfg.split_head). A checkpoint without the attention's resumes with
     # --amend attention_square_decay=set.
@@ -128,6 +129,8 @@ class KestrelRunnerCfg(RunnerCfg):
     actor_head_square_decay = 0.04
     critic_head_square_decay = 0.08
     attention_project_square_decay = 0.04
+    actor_token_square_decay = 0.04
+    critic_token_square_decay = 0.08
     # The exploration std steps at the actor's adaptive rate.
     std_rate_follows_actor = True
     # The network of both roles (user 12-28): two Transformer layers over the entity tokens, an LSTM for each token that a gated

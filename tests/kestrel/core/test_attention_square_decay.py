@@ -33,7 +33,8 @@ def test_the_two_weights_of_both_roles_shrink_at_their_roles_rate_and_nothing_el
     alg.configure_attention_square_decay(**KAPPA)
     assert [(group["name"], len(group["params"])) for group in alg.optimizer.param_groups] == layout
     assert len(alg.attention_square_decay_contract()["tensors"]) == 4
-    for rate in (3.35e-4, 4e-3):
+    alg.critic_learning_rate = 3e-3                                   # high rates: one step's shrink is applied at once
+    for rate in (2e-3, 4e-3):
         for group in alg.optimizer.param_groups:
             group["lr"] = rate                                        # the hook resets the critic's fixed groups
         before = {}
@@ -76,6 +77,6 @@ def test_the_amendment_lets_a_checkpoint_without_the_decay_resume_and_a_relaunch
 def test_zero_changes_nothing_and_bad_values_are_refused():
     alg = _alg()
     alg.configure_attention_square_decay(project=0.0, output_projection=0.0)
-    assert alg.attention_square_decay_contract() is None and not alg._attention_square_decays
+    assert alg.attention_square_decay_contract() is None and not alg.attention_square_decay_tensors
     with pytest.raises(ValueError, match="attention_project_square_decay"):
         alg.configure_attention_square_decay(project=-1.0, output_projection=0.0)

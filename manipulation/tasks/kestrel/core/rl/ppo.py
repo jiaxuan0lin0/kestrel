@@ -22,9 +22,10 @@ from .distributed_normalization import (
 from .model.action_mapping import ACTION_LAYOUTS, action_layout_of_width
 from .model.model import LOG_STD_CAP
 from .model.recurrent import memories
-from .model.token_decay import TokenSquareDecay
+from .model.token_decay import token_decay_sizes, token_decay_weights
 from .sapg import preserved_buffers
 from .sequence_storage import TruncatedRolloutStorage, minibatch_parts
+from .square_decay import SquareDecay
 from .update_diagnostics import UpdateDiagnostics
 from .value_normalization import ValueNormalization
 
@@ -628,22 +629,20 @@ class KestrelPPO(PPO):
     actor_lstm_learning_rate = None
     # agent.actor_lstm_square_decay / critic_lstm_square_decay (configure_lstm_square_decay, 12-13; the critic 12-20): per
     # role the coefficient kappa of its LSTM matrices' decay W <- W * (1 - kappa * (lr / r0)^2) per optimizer step (0:
-    # none), and kappa / r0^2 - the role's LSTM group's torch weight decay per unit rate.
+    # none). All square decays are applied by core/rl/square_decay.py.
     lstm_square_decay = {"actor": 0.0, "critic": 0.0}  # noqa: RUF012 - replaced, never mutated
-    _lstm_square_decay_per_rate = {"actor": 0.0, "critic": 0.0}  # noqa: RUF012 - replaced, never mutated
     # agent.actor_head_square_decay / critic_head_square_decay (configure_head_square_decay, user 12-20, step 6): per
     # role kappa of its MLP head's hidden Linear weights' decay W <- W * (1 - kappa * (lr / r0)^2) per optimizer step,
     # r0 = 1 / sqrt(3 * fan_in) each tensor's initialization rms (0: none); per decayed tensor (its own group
-    # <role>_head_<k>) the parameter's name and r0, and kappa / r0^2 - the group's torch weight decay per unit rate.
+    # <role>_head_<k>) the parameter's name and r0.
     head_square_decay = {"actor": 0.0, "critic": 0.0}  # noqa: RUF012 - replaced, never mutated
     head_square_decay_tensors = {}  # noqa: RUF012 - replaced, never mutated
-    _head_square_decay_per_rate = {}  # noqa: RUF012 - replaced, never mutated
     # agent.attention_project_square_decay / attention_output_projection_square_decay (configure_attention_square_decay,
-    # user 12-23): the kappas, the decayed tensors with their r0, and per role the (weight, kappa / r0^2) pairs.
+    # user 12-23): the kappas and the decayed tensors with their r0.
     attention_square_decay = {}  # noqa: RUF012 - replaced, never mutated
     attention_square_decay_tensors = {}  # noqa: RUF012 - replaced, never mutated
-    _attention_square_decays = {}  # noqa: RUF012 - replaced, never mutated
-    # agent.actor_token_square_decay / critic_token_square_decay (configure_token_square_decay), by role.
+    # agent.actor_token_square_decay / critic_token_square_decay (configure_token_square_decay): by role kappa and the
+    # decayed parameters' names.
     token_square_decay = {}  # noqa: RUF012 - replaced, never mutated
     # configure_std_rate_follows_actor: the std group steps at the actor's adaptive rate.
     _std_follows_actor = False
@@ -754,6 +753,9 @@ class KestrelPPO(PPO):
             group["lr"] = self.learning_rate
         # Upstream's schedule writes its rate into every group before each step.
         self.optimizer.register_step_pre_hook(self._hold_fixed_learning_rates)
+        # The square decays at the rates that the hook before has set.
+        self._square_decay = SquareDecay()
+        self.optimizer.register_step_pre_hook(self._square_decay.step)
         # The std cap (user 12-11): every step ends with the std group projected onto log std <= LOG_STD_CAP.
         self.optimizer.register_step_post_hook(self._project_exploration_std)
         # rl_games' value normalization (core/rl/value_normalization.py), every stage: the critic's forward returns reward
@@ -919,8 +921,7 @@ class KestrelPPO(PPO):
         A decay proportional to lr (torch's decoupled decay at a constant lambda, configure_lstm_weight_decay) balances
         that at rms^2 = D * lr / (2 * lambda): the size follows sqrt(lr), and every cut of the KL schedule starts a slow
         shrink of the matrices. Proportional to lr^2 it balances at (rms / r0)^2 = D / (2 * kappa) at every rate:
-        kappa = 0.114 holds the matrices at about twice their initialization. The decay is torch's decoupled one with
-        the group's weight_decay set to kappa * lr / r0^2 before every step (_hold_fixed_learning_rates). 0: none.
+        kappa = 0.114 holds the matrices at about twice their initialization. 0: none.
         Setup only, on the fresh optimizer; not together with the same role's constant-lambda decay (one weight_decay
         per group)."""
         kappas = {"actor": actor, "critic": critic}
@@ -931,19 +932,19 @@ class KestrelPPO(PPO):
             return
         if self.optimizer.state or any(self.lstm_square_decay.values()):
             raise RuntimeError("The LSTM square decay is configured once, on the fresh optimizer")
-        per_rate = {"actor": 0.0, "critic": 0.0}
         for role, kappa in kappas.items():
             if not kappa:
                 continue
-            self._lstm_matrices(role, f"{role}_lstm_square_decay")
+            matrices = self._lstm_matrices(role, f"{role}_lstm_square_decay")
             if self.lstm_weight_decay[role]:
                 raise ValueError(f"{role}_lstm_square_decay and {role}_lstm_weight_decay both set the {role}_lstm "
                                  "group's decay")
             if f"{role}_lstm" not in self.OPTIMIZER_GROUPS:
                 self._own_lstm_group(role, 0.0)
-            per_rate[role] = float(kappa) * 3.0 * {"actor": self.actor, "critic": self.critic}[role].recurrent_hidden_size
+            hidden_size = {"actor": self.actor, "critic": self.critic}[role].recurrent_hidden_size
+            for matrix in matrices.values():
+                self._square_decay.add(f"{role}_lstm", matrix, float(kappa) * 3.0 * hidden_size)
         self.lstm_square_decay = {role: float(kappa) for role, kappa in kappas.items()}
-        self._lstm_square_decay_per_rate = per_rate
 
     def configure_head_square_decay(self, *, actor, critic) -> None:
         """agent.actor_head_square_decay / agent.critic_head_square_decay (user 12-20, step 6): the LSTM square decay
@@ -954,8 +955,8 @@ class KestrelPPO(PPO):
         recorded per tensor), from its shape - never the drawn values: every rank draws its own initialization before
         rank 0's parameters are broadcast (the first launch of step 6 stopped at the setup agreement on the measured
         values, and each rank would have decayed by its own r0), lr its group's current rate. Each tensor has its own
-        group <role>_head_<k> (one weight_decay per group: kappa * lr / r0^2, set before every step by
-        _hold_fixed_learning_rates): the actor's at the actor's adaptive rate, the critic's at the critic's fixed rate. Adam's growth D * lr^2 per step balances at (rms / r0)^2 = D / (2 * kappa)
+        group <role>_head_<k>: the actor's at the actor's adaptive rate, the critic's at the critic's fixed rate. Adam's
+        growth D * lr^2 per step balances at (rms / r0)^2 = D / (2 * kappa)
         at every rate (D ~ 0.91: kappa 0.5 holds the matrices near their initialization). 0: none. Setup only, on the
         fresh optimizer; no host read."""
         from .model.heads import hidden_linear_weights
@@ -968,7 +969,7 @@ class KestrelPPO(PPO):
             return
         if self.optimizer.state or any(self.head_square_decay.values()):
             raise RuntimeError("The head square decay is configured once, on the fresh optimizer")
-        tensors, per_rate = {}, {}
+        tensors = {}
         for role, kappa in kappas.items():
             if not kappa:
                 continue
@@ -987,9 +988,9 @@ class KestrelPPO(PPO):
                                                 "weight_decay": 0.0, "decoupled_weight_decay": True})
                 self.OPTIMIZER_GROUPS = (*self.OPTIMIZER_GROUPS, name)
                 tensors[name] = {"parameter": f"{role}.{names[id(matrix)]}", "r0": r0}
-                per_rate[name] = float(kappa) / r0 ** 2
+                self._square_decay.add(name, matrix, float(kappa) / r0 ** 2)
         self.head_square_decay = {role: float(kappa) for role, kappa in kappas.items()}
-        self.head_square_decay_tensors, self._head_square_decay_per_rate = tensors, per_rate
+        self.head_square_decay_tensors = tensors
 
     def configure_attention_square_decay(self, *, project, output_projection) -> None:
         """agent.attention_project_square_decay / agent.attention_output_projection_square_decay (user 12-23): the square
@@ -997,8 +998,8 @@ class KestrelPPO(PPO):
         1152 -> 126 readout into the LSTM; with the entity tokens theirs, core/rl/model/entity_tokens.py) and
         ``output_projection`` (before the module's last LayerNorm; with surface tokens both of their attentions'): W <- W * (1 -
         kappa * (lr / r0)^2) before every optimizer step, r0 = 1 / sqrt(3 * fan_in), lr the role's main group's current
-        rate (the actor's adaptive, the critic's fixed one). The weights stay in that group and are shrunk in place by
-        _hold_fixed_learning_rates - torch's decoupled decay - so the optimizer's groups and state keep their layout and
+        rate (the actor's adaptive, the critic's fixed one). The weights stay in that group and are shrunk in place, so the
+        optimizer's groups and state keep their layout and
         a checkpoint without the decay resumes with it (the attention_square_decay amendment). 0: none. No host read."""
         kappas = {"project": project, "output_projection": output_projection}
         for name, kappa in kappas.items():
@@ -1006,7 +1007,7 @@ class KestrelPPO(PPO):
                 raise ValueError(f"attention_{name}_square_decay must be a finite number >= 0; got {kappa!r}")
         if not any(kappas.values()):
             return
-        tensors, decays = {}, {}
+        tensors = {}
         for role, model in (("actor", self.actor), ("critic", self.critic)):
             module, surface = getattr(model, "hand_object_attention", None), getattr(model, "surface_tokens", None)
             if module is None and surface is None:
@@ -1016,16 +1017,15 @@ class KestrelPPO(PPO):
                       ["surface_tokens.now", "surface_tokens.target"]}
             group = next(group for group in self.optimizer.param_groups if group["name"] == role)
             held = {id(param) for param in group["params"]}
-            decays[role] = []
             for name, owner in ((name, owner) for name, kappa in kappas.items() if kappa for owner in owners[name]):
                 kappa, weight = kappas[name], model.get_submodule(f"{owner}.{name}").weight
                 if id(weight) not in held:
                     raise RuntimeError(f"The {role}'s attention {name} weight is not in its optimizer group")
                 r0 = 1.0 / math.sqrt(3.0 * weight.shape[1])
                 tensors[f"{role}.{owner}.{name}.weight"] = {"kappa": float(kappa), "r0": r0}
-                decays[role].append((weight, float(kappa) / r0 ** 2))
+                self._square_decay.add(role, weight, float(kappa) / r0 ** 2)
         self.attention_square_decay = {name: float(kappa) for name, kappa in kappas.items()}
-        self.attention_square_decay_tensors, self._attention_square_decays = tensors, decays
+        self.attention_square_decay_tensors = tensors
 
     def configure_token_square_decay(self, *, actor, critic) -> None:
         """agent.actor_token_square_decay / agent.critic_token_square_decay (user 12-28): the square decay of the LSTM and the
@@ -1039,8 +1039,13 @@ class KestrelPPO(PPO):
                 raise ValueError(f"{role}_token_square_decay must be a finite number >= 0; got {kappa!r}")
             if kappa and getattr(getattr(self, role), "entity_tokens", None) is None:
                 raise ValueError(f"The token square decay needs the {role}'s entity tokens")
-        self.token_square_decay = {role: TokenSquareDecay(getattr(self, role), kappa)
-                                   for role, kappa in kappas.items() if kappa}
+        self.token_square_decay = {}
+        for role, kappa in kappas.items():
+            if kappa:
+                model = getattr(self, role)
+                self.token_square_decay[role] = {"kappa": float(kappa), "parameters": sorted(token_decay_sizes(model))}
+                for weight, r0 in token_decay_weights(model):
+                    self._square_decay.add(role, weight, float(kappa) / r0 ** 2)
 
     def configure_micro_batches(self, count) -> None:
         """agent.micro_batches: the update computes every minibatch in ``count`` parts of its lanes (_accumulated_update)."""
@@ -1231,7 +1236,7 @@ class KestrelPPO(PPO):
 
     def token_square_decay_contract(self) -> dict | None:
         """Both roles' token square decay, None without any (the training contract then has no entry)."""
-        return {role: decay.contract() for role, decay in self.token_square_decay.items()} or None
+        return {role: dict(entry) for role, entry in self.token_square_decay.items()} or None
 
     def learning_rate_summary(self) -> str:
         """The groups' rates, for the runner's start-up line."""
@@ -1245,8 +1250,7 @@ class KestrelPPO(PPO):
         if self.actor_lstm_learning_rate is not None:
             decay += (f"; actor_lstm and actor_lstm_vectors: learning_rate={self.actor_lstm_learning_rate:.6g} "
                       "(configured, fixed)")
-        decay += "".join(f"; {role}_lstm: square decay kappa {kappa:.6g} (weight decay "
-                         f"{self._lstm_square_decay_per_rate[role]:.6g} x its rate)"
+        decay += "".join(f"; {role}_lstm: square decay kappa {kappa:.6g}"
                          for role, kappa in self.lstm_square_decay.items() if kappa)
         decay += "".join(f"; {role}_head_*: square decay kappa {kappa:.6g} on "
                          f"{sum(name.startswith(role + '_head_') for name in self.head_square_decay_tensors)} hidden "
@@ -1256,7 +1260,7 @@ class KestrelPPO(PPO):
                          for role, kappa in self.head_square_decay.items() if kappa)
         decay += "".join(f"; {name}: square decay kappa {entry['kappa']:.6g} (r0 {entry['r0']:.4g})"
                          for name, entry in self.attention_square_decay_tensors.items())
-        decay += "".join(f"; {role} tokens: square decay kappa {entry.kappa:.6g} on {len(entry.sizes)} parameters"
+        decay += "".join(f"; {role} tokens: square decay kappa {entry['kappa']:.6g} on {len(entry['parameters'])} parameters"
                          for role, entry in self.token_square_decay.items())
         rule = (f"kl_schedule=epoch_mean {self.epoch_schedule}" if self.kl_schedule == "epoch_mean"
                 else f"kl_schedule=minibatch, desired_kl={self.desired_kl}")
@@ -1293,32 +1297,6 @@ class KestrelPPO(PPO):
             # The schedule writes the actor's rate into actor_lstm too; the group steps at its fraction of it.
             groups = {group["name"]: group for group in optimizer.param_groups}
             groups["actor_lstm"]["lr"] = groups["actor"]["lr"] * self.lstm_rate_ratio
-        if any(self._lstm_square_decay_per_rate.values()):
-            groups = {group["name"]: group for group in optimizer.param_groups}
-            for role, per_rate in self._lstm_square_decay_per_rate.items():
-                if per_rate:
-                    # torch's decoupled decay shrinks by lr * weight_decay: kappa * (lr / r0)^2 at the rate this step
-                    # uses (the fixed rates were set above).
-                    lstm = groups[f"{role}_lstm"]
-                    lstm["weight_decay"] = per_rate * lstm["lr"]
-        if self._head_square_decay_per_rate:
-            # The heads' square decay (configure_head_square_decay): kappa * (lr / r0)^2 per tensor at its group's rate
-            # this step (the critic's fixed rate set above, the actor's adaptive one written by the schedule).
-            for group in optimizer.param_groups:
-                per_rate = self._head_square_decay_per_rate.get(group["name"])
-                if per_rate is not None:
-                    group["weight_decay"] = per_rate * group["lr"]
-        if self._attention_square_decays:
-            # The attention's square decay (configure_attention_square_decay) at its role's rate this step, set above.
-            rates = {group["name"]: group["lr"] for group in optimizer.param_groups}
-            with torch.no_grad():
-                for role, decays in self._attention_square_decays.items():
-                    for weight, per_rate in decays:
-                        weight.mul_(1.0 - per_rate * rates[role] ** 2)
-        if self.token_square_decay:
-            rates = {group["name"]: group["lr"] for group in optimizer.param_groups}
-            for role, decay in self.token_square_decay.items():
-                decay.shrink(rates[role])
 
     @staticmethod
     @torch.no_grad()
@@ -1974,11 +1952,11 @@ class KestrelPPO(PPO):
             self.learning_rate = float(self.optimizer.param_groups[0]["lr"])
             # The fixed groups take the current configuration's rates, not the saved ones.
             self._hold_fixed_learning_rates(self.optimizer, (), {})
-            # So does every LSTM group's weight decay (Optimizer.load_state_dict installs the saved group options): a
+            # So does every group's weight decay (Optimizer.load_state_dict installs the saved group options): a
             # run that caps the actor's matrices resumes a decayed checkpoint without the decay.
             for group in self.optimizer.param_groups:
-                if group["name"].endswith("_lstm"):
-                    group["weight_decay"] = self.lstm_weight_decay[group["name"].removesuffix("_lstm")]
+                role, _, kind = group["name"].partition("_")
+                group["weight_decay"] = self.lstm_weight_decay[role] if kind == "lstm" else 0.0
             print(
                 f"[INFO] PPO restored the actor's learning_rate={self.learning_rate:.6g}; "
                 f"schedule={self.schedule}, desired_kl={self.desired_kl}, kl_schedule={self.kl_schedule_contract()} "

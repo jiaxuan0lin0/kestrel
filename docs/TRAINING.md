@@ -166,7 +166,8 @@ learning rules, and the versions of Newton, MuJoCo Warp and Warp. Continuing com
 playback leaves out the learning rules. If something differs, loading stops and prints each difference.
 
 - Repeat every setting that you changed for the original run.
-- A checkpoint from an older version of the code can differ in a default. Pass the old value that the error prints.
+- A checkpoint from an older version of the code can differ in a default. Pass the old value that the error prints, for
+  example `agent.actor_token_square_decay=0 agent.critic_token_square_decay=0` for one trained before that decay was on.
 - Checkpoints of another schema version or from the PhysX version cannot be loaded; schema 211 can be converted, see above.
 
 `--amend NAME=VALUE` allows one named difference on purpose. It is recorded in the new checkpoints.

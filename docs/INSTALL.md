@@ -6,7 +6,7 @@ from the repository root:
 ```bash
 uv sync --extra cu130
 source .venv/bin/activate
-python train/fetch_data.py --prepared --repo GayunLam/grasp-pose
+python train/fetch_data.py --prepared --repo GayunLam/archive-0417
 python train/check_environment.py
 ```
 
@@ -37,13 +37,13 @@ Isaac Sim, Omniverse Kit and PhysX are not needed.
 | Hardware | Command | Status |
 | --- | --- | --- |
 | GeForce RTX 5090, x86_64 | `uv sync --extra cu130` | Tested: training runs on it with these package versions |
-| B300, x86_64 | `uv sync --extra cu130` | Not tested yet |
+| B200 or B300, x86_64 | `uv sync --extra cu130` | Not tested yet |
 | GB300, aarch64 | `uv sync --extra cu130` | Not tested yet |
 | No GPU, x86_64 | `uv sync --extra cpu` | Tested; for unit tests and tools, not for training |
 | Container, x86_64 or aarch64 | `docker/Dockerfile`, see [its page](../docker/README.md) | Not built yet |
 
-There is one GPU stack for all cards. PyTorch has binaries for compute capability 12.0 (RTX 5090) and 10.0; the B300 (10.3) runs
-the latter. Warp compiles its kernels for the installed GPU at the first start.
+There is one GPU stack for all cards. PyTorch has binaries for compute capability 12.0 (RTX 5090) and 10.0; the B200 (10.0) and
+the B300 (10.3) run the latter. Warp compiles its kernels for the installed GPU at the first start.
 
 | Package | Version |
 | --- | --- |
@@ -63,7 +63,7 @@ other versions.
 ### 1. Clone the repository with Isaac Lab
 
 ```bash
-git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel
+git clone --recurse-submodules https://github.com/jiaxuan0lin0/kestrel.git
 cd kestrel
 ```
 

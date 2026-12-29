@@ -156,11 +156,13 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     # and shape, the target grasp and the object's goal - that takes the place of the hand-object attention's readout in both
     # roles (core/rl/model/entity_tokens.py); 0 layers: none. ``entity_token_compile``: on CUDA the layers run compiled
     # (torch.compile). ``entity_token_memory``: "one" LSTM of recurrent_hidden_size behind the tokens, or "each" token an LSTM of
-    # its own width between the two halves of the layers, with tokens of the critic's privileged inputs too; then
-    # ``entity_memory_fusion``: in both networks a gated MLP joins every token with its memory (entity_tokens.MemoryFusion).
+    # its own width behind the first ``entity_token_layers_before`` layers (0: half of them), with tokens of the critic's
+    # privileged inputs too; then ``entity_memory_fusion``: in both networks a gated MLP joins every token with its memory
+    # (entity_tokens.MemoryFusion).
     # ``entity_surface_tokens``: the layers read the object's surface as tokens at the hand's keypoints and at their places in the
     # target grasp (core/rl/model/surface_tokens.py; with env.target_hand_geometry), not through the hand-object attention.
     entity_token_layers: int = 0
+    entity_token_layers_before: int = 0
     entity_token_width: int = 256
     entity_token_compile: bool = True
     entity_token_memory: str = "one"

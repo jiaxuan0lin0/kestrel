@@ -9,7 +9,7 @@ import pytest
 import torch
 from rsl_rl.storage import RolloutStorage
 
-from manipulation.tasks.kestrel.core.rl import sapg
+from manipulation.tasks.kestrel.core.rl import sapg, square_decay
 from manipulation.tasks.kestrel.core.rl.model.d2 import D2_ACTION_DIM, D2RecurrentPointNetModel
 from manipulation.tasks.kestrel.core.rl.model.recurrent import RecurrentPointNetModel
 from manipulation.tasks.kestrel.core.rl.ppo import KestrelPPO
@@ -82,7 +82,8 @@ def test_each_head_weight_shrinks_by_kappa_times_its_rate_over_its_r0_squared():
     head = {name: (groups[name]["params"][0], entry["r0"]) for name, entry in alg.head_square_decay_tensors.items()}
     others = [(p, p.detach().clone()) for model in (alg.actor, alg.critic) for p in model.parameters()
               if all(p is not w for w, _ in head.values())]
-    for rate in (1e-3, 4e-3):
+    alg.critic_learning_rate = 6e-3                                   # high rates: one step's shrink is applied at once
+    for rate in (4e-3, 8e-3):
         for group in alg.optimizer.param_groups:
             group["lr"] = rate                                        # the hook resets the critic's fixed groups
         before = {name: weight.detach().clone() for name, (weight, _) in head.items()}
@@ -103,32 +104,35 @@ def test_each_head_weight_shrinks_by_kappa_times_its_rate_over_its_r0_squared():
             torch.testing.assert_close(p, old, rtol=0, atol=0)
 
 
-def test_every_step_of_an_update_sets_each_head_groups_rate_and_decay():
+def test_every_step_of_an_update_adds_each_head_groups_shrink_at_its_rate(monkeypatch):
+    monkeypatch.setattr(square_decay, "SMALLEST_SHRINK", float("inf"))   # it is only summed
     alg, layout = _alg(epochs=2, mini_batches=2)
     alg.configure_head_square_decay(actor=KAPPA, critic=KAPPA)
     per_rate = {name: KAPPA / entry["r0"] ** 2 for name, entry in alg.head_square_decay_tensors.items()}
     steps = []
     alg.optimizer.register_step_pre_hook(lambda optimizer, args, kwargs: steps.append(
-        {group["name"]: (group["lr"], group["weight_decay"]) for group in optimizer.param_groups}))
+        {group["name"]: (group["lr"], group["weight_decay"], group.get("pending_shrink")) for group in optimizer.param_groups}))
     _train(alg, layout)
     assert len(steps) == 4
+    totals = dict.fromkeys(per_rate, 0.0)
     for step in steps:
         for name, rate in per_rate.items():
             lr = step["critic"][0] if name.startswith("critic") else step["actor"][0]
-            assert step[name][0] == lr and step[name][1] == pytest.approx(rate * lr, rel=1e-12)
+            totals[name] += rate * lr ** 2
+            assert step[name][0] == lr and step[name][2] == {rate: pytest.approx(totals[name], rel=1e-5)}
         assert step["critic"][0] == alg.critic_learning_rate
-        assert all(step[name][1] == 0.0 for name in ("actor", "critic", "std"))
+        assert all(value[1] == 0.0 for value in step.values())            # torch's own decay is not used
+        assert all(step[name][2] is None for name in ("actor", "critic", "std"))
 
 
 def test_ranks_with_different_initializations_agree_on_the_contract_and_the_decay():
     # Every rank draws its own initialization (seed + rank) before rank 0's parameters are broadcast.
-    contracts, rates = [], []
+    contracts = []
     for seed in (42, 43):
         alg, _ = _alg(seed=seed)
         alg.configure_head_square_decay(actor=KAPPA, critic=KAPPA)
         contracts.append(alg.head_square_decay_contract())
-        rates.append(dict(alg._head_square_decay_per_rate))
-    assert contracts[0] == contracts[1] and rates[0] == rates[1]
+    assert contracts[0] == contracts[1]
 
 
 def test_zero_keeps_the_groups_and_the_contract_unchanged():

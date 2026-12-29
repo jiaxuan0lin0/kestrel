@@ -69,12 +69,13 @@ POLICY_COLUMNS = {**{finger: [start + joint for start in (43, 65, 87, 136) for j
                   "target_grasp": range(159, 190)}
 
 
-def _train_cfg(layers=4, fingertip_error=True, memory="one", surface=False, parts=1, fusion=False):
+def _train_cfg(layers=4, fingertip_error=True, memory="one", surface=False, parts=1, fusion=False, before=0,
+               head="gated"):
     """The runner's model settings (core/rl/runner.StageRunner) with small recurrences and heads, the gated kind."""
     cfg = KestrelRunnerCfg()
     cfg.entity_token_layers, cfg.entity_token_memory, cfg.entity_surface_tokens = layers, memory, surface
     cfg.micro_batches, cfg.entity_memory_fusion = parts, fusion
-    cfg.actor_mlp_head = cfg.critic_mlp_head = "gated"
+    cfg.entity_token_layers_before, cfg.actor_mlp_head, cfg.critic_mlp_head = before, head, head
     cfg.actor_readout_gain = cfg.critic_readout_gain = 0.08
     train = cfg.to_dict()
     for role in ("actor", "critic"):
@@ -91,6 +92,10 @@ def _train_cfg(layers=4, fingertip_error=True, memory="one", surface=False, part
 def _each(**settings):
     """The settings with a memory per token and the surface tokens."""
     return _train_cfg(memory="each", surface=True, **settings)
+
+
+# The enlarged network (user 12-28).
+LARGE = {"fusion": True, "layers": 8, "before": 2, "head": "gated_wide"}
 
 
 def _observations(train, count, seed=1):
@@ -252,9 +257,9 @@ def test_the_tokens_replace_the_attentions_readout_and_without_layers_nothing_ch
             torch.testing.assert_close(fused[:, start:], module.project(module.output_norm(x).flatten(1)), rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize("memory", ["one", "each", "fused"])
+@pytest.mark.parametrize("memory", ["one", "each", "fused", "large"])
 def test_the_update_replays_the_rollout_and_its_gradient_reaches_every_token(memory):
-    alg = _alg(_train_cfg() if memory == "one" else _each(fusion=memory == "fused"))
+    alg = _alg({"one": _train_cfg, "each": _each, "fused": lambda: _each(fusion=True), "large": lambda: _each(**LARGE)}[memory]())
     storage = alg.storage
     padded, masks, states = storage.window(0, torch.arange(LANES))
     actor_state, critic_state = (tuple(value.clone() for value in state) for state in states)
@@ -295,9 +300,9 @@ def test_the_update_replays_the_rollout_and_its_gradient_reaches_every_token(mem
         assert not bool(module.column_weight[module.columns == model._fused_dim() - model.attention_dim].any())
 
 
-@pytest.mark.parametrize("memory", ["one", "each"])
+@pytest.mark.parametrize("memory", ["one", "each", "large"])
 def test_the_pools_replay_gives_the_live_memory(memory):
-    train = _train_cfg() if memory == "one" else _each()
+    train = _train_cfg() if memory == "one" else _each(**LARGE) if memory == "large" else _each()
     steps = 40
     rows, table = _observations(train, LANES * steps)
     stream = rows.view(steps, LANES)
@@ -363,14 +368,15 @@ def _layer(layer, x, surface):
     return x + layer.mlp_scale * layer.mlp_out(torch.nn.functional.silu(gate) * hidden)
 
 
-@pytest.mark.parametrize("fusion", [False, True])
-def test_a_memory_per_token_stands_between_two_halves_of_the_layers_that_read_the_surface_tokens(fusion):
-    train = _each(fusion=fusion)
+@pytest.mark.parametrize("fusion, layers, before", [(False, 4, 0), (True, 4, 0), (True, 8, 2)])
+def test_a_memory_per_token_stands_between_the_layers_that_read_the_surface_tokens(fusion, layers, before):
+    train = _each(fusion=fusion, layers=layers, before=before)
     obs, table = _observations(train, LANES)
     for role, model in zip(("actor", "critic"), _models(train, obs, table)):
         module = model.entity_tokens
         module.dtype, module.chunk_rows = "float32", 4
         tokens = len(token_columns(model))
+        assert (len(module.layers), module.before_layers) == (layers, 2)
         assert tokens == {"actor": 11, "critic": 16}[role] == len(model.lstm) == model.memory_shape[0]
         assert all((lstm.input_size, lstm.hidden_size) == (256, 256) for lstm in model.lstm) and model.memory_shape[1] == 256
         assert model.hand_object_attention is None and module.keypoint_weight is None
@@ -581,3 +587,6 @@ def test_a_width_the_heads_cannot_split_is_refused():
         EntityTokens(4, [[0, 1], [2, 3]], [[0]], 64, **{**ENTITY_TOKENS_CONFIG, "width": 200})
     with pytest.raises(ValueError, match="memories of their own"):
         EntityTokens(4, [[0, 1], [2, 3]], [[0]], 64, **{**ENTITY_TOKENS_CONFIG, "fusion": True})
+    for memory, before in (("one", 2), ("each", 4), ("each", -1)):
+        with pytest.raises(ValueError, match="entity_token_layers_before"):
+            EntityTokens(4, [[0, 1], [2, 3]], [[0]], 64, **{**ENTITY_TOKENS_CONFIG, "memory": memory, "before_layers": before})

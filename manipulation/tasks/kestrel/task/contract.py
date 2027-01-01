@@ -7,7 +7,6 @@ from isaaclab.managers import RewardTermCfg
 from manipulation.tasks.kestrel.core.checkpoint.shared_contract import (
     Built,
     shared_goal_input_encodings,
-    hand_feedforward_contract,
 )
 from .guidance.best_progress import ARMS, CRITIC_COLUMNS as BEST_PROGRESS_COLUMNS, best_progress_contract, gate_record
 from .safety.object_safety import SAFETY_CONTRACT
@@ -430,7 +429,7 @@ def validate_kestrel_training_configuration(train_cfg, task_env):
     if state.target_pose_cost_rate != 0.0:
         raise ValueError("Kestrel requires target_pose_cost_rate=0")
     if "obs_groups" in train_cfg:
-        feedforward = ["feedforward_command"] if hand_feedforward_contract(state) is not None else []
+        feedforward = ["feedforward_command"]
         # The fingertips' errors to the target grasp where the environment has the group (env.fingertip_error).
         fingertips = [FINGERTIP_ERROR_KEY] if _reads_fingertip_error(task_env) else []
         # The target grasp's hand at the object's surface, for both roles' surface tokens (env.target_hand_geometry).

@@ -13,6 +13,9 @@ from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers.manager_base import ManagerTermBase
 from isaaclab.utils.configclass import configclass
+from manipulation.tasks.kestrel.core.control.joint_index import joint_index
+from manipulation.tasks.kestrel.core.kernels.warp_math import reciprocal_f32
+from manipulation.tasks.kestrel.core.mdp import observation_kernels as kernels
 from manipulation.tasks.kestrel.core.task_state.tracker import (
     get_task_state,
 )
@@ -89,7 +92,21 @@ class FinalBandPoseProgress(ManagerTermBase):
 
     def __call__(self, env: ManagerBasedEnv) -> torch.Tensor:
         del env
-        return final_band_progress(self._tracker)[:, :POSE_PROGRESS_DIM]
+        tracker = self._tracker
+        reference, robot = tracker.final_band_reference, tracker._robot.data
+        object_pose = tracker._asset.data.root_link_pose_w.torch
+        out = object_pose.new_empty(len(object_pose), POSE_PROGRESS_DIM)
+        given = reference.palm_position_error
+        kernels.launch(self, kernels.final_band_pose_progress, len(out), (
+            object_pose, robot.body_link_pose_w.torch[:, tracker._goal_palm_body_id], robot.joint_pos.torch,
+            joint_index(tracker, "_hand_joint_ids", out.device), tracker._final_target_palm_position_object,
+            tracker._final_target_palm_quaternion_object, tracker._final_target_hand_q,
+            reference.reset_position_error_m if given is None else given(), int(given is not None),
+            torch.finfo(torch.float32).tiny, reciprocal_f32(tracker._final_target_hand_q.shape[1]),
+            reference.position_epsilon_m, reference.rotation_epsilon_rad, reference.pending,
+            reference.reset_position_error_m, reference.reset_rotation_error_rad, reference.reset_hand_rms_error_rad,
+            reference.reset_hand_joint_error_rad, out))
+        return out
 
 
 class FinalBandHandProgress(ManagerTermBase):

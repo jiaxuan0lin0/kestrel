@@ -117,6 +117,7 @@ def kestrel_state_env(goals, *, integer_fields=()):
     manager = groups['manager']
     manager.get_term = terms.__getitem__
     manager.active_terms = list(terms)
+    manager.total_action_dim = manager._action.shape[1]
     # The episode's lift command and the sensing model at the training settings (codec v9 / v10: their columns follow).
     tracker.lift = SimpleNamespace(goal_pose=torch.rand(count, 7, generator=torch.Generator().manual_seed(5)),
                                    grasp_height=torch.linspace(0.05, 0.3, count))

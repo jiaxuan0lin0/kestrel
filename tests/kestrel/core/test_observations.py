@@ -118,15 +118,15 @@ def _magnitude_term(tracker, *, reference_scale_m=0.1):
 
 def test_shortest_rotation_angle_and_goal_changes_are_read_directly():
     object_pose = torch.tensor(
-        [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float64
+        [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float32
     )
     palm_pose = object_pose.clone()
     palm_pose[:, 0] = 0.1
     angle = math.radians(270.0)
     palm_pose[:, 3:7] = torch.tensor(
-        [math.sin(angle / 2), 0.0, 0.0, math.cos(angle / 2)], dtype=torch.float64
+        [math.sin(angle / 2), 0.0, 0.0, math.cos(angle / 2)], dtype=torch.float32
     )
-    target_position = torch.zeros(1, 3, dtype=torch.float64)
+    target_position = torch.zeros(1, 3, dtype=torch.float32)
     tracker = SimpleNamespace(
         _robot=SimpleNamespace(
             data=SimpleNamespace(
@@ -145,7 +145,7 @@ def test_shortest_rotation_angle_and_goal_changes_are_read_directly():
         result,
         torch.tensor(
             [[math.asinh(2.0) / math.asinh(2.0), math.asinh(9.0) / math.asinh(18.0)]],
-            dtype=torch.float64,
+            dtype=torch.float32,
         ),
     )
     palm_pose[:, 3:7].neg_()
@@ -296,7 +296,7 @@ class _TensorProperty:
 
 
 def _identity_pose(batch_size: int) -> torch.Tensor:
-    pose = torch.zeros(batch_size, 7, dtype=torch.float64)
+    pose = torch.zeros(batch_size, 7, dtype=torch.float32)
     pose[:, 6] = 1.0
     return pose
 
@@ -334,7 +334,7 @@ def test_state_based_vision_is_pose_only_and_never_reads_velocity() -> None:
     palm_pose = _identity_pose(2).unsqueeze(1)
     object_pose = _identity_pose(2)
     object_pose[:, :3] = torch.tensor(
-        [[0.1, -0.2, 0.3], [-0.4, 0.5, -0.6]], dtype=torch.float64
+        [[0.1, -0.2, 0.3], [-0.4, 0.5, -0.6]], dtype=torch.float32
     )
     term = object.__new__(ObjectPoseInPalmObservation)
     term._sensors = LiveSensing(term)
@@ -350,7 +350,7 @@ def test_state_based_vision_is_pose_only_and_never_reads_velocity() -> None:
     torch.testing.assert_close(observation[:, :3], object_pose[:, :3])
     torch.testing.assert_close(
         observation[:, 3:],
-        torch.tensor([[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]] * 2, dtype=torch.float64),
+        torch.tensor([[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]] * 2, dtype=torch.float32),
     )
 
 
@@ -374,25 +374,25 @@ def test_dex_cube_cloud_is_2048_distinct_samples_of_its_faces() -> None:
 def test_final_condition_is_static_but_target_specific_per_environment() -> None:
     num_envs = 2
     target_position = torch.tensor(
-        [[0.01, -0.02, 0.03], [-0.04, 0.05, -0.06]], dtype=torch.float64
+        [[0.01, -0.02, 0.03], [-0.04, 0.05, -0.06]], dtype=torch.float32
     )
-    target_quaternion = torch.zeros(num_envs, 4, dtype=torch.float64)
+    target_quaternion = torch.zeros(num_envs, 4, dtype=torch.float32)
     target_quaternion[:, 3] = 1.0
     target_hand = torch.stack(
         (
             torch.linspace(-0.5, 0.5, len(H22_JOINT_NAMES)),
             torch.linspace(0.5, -0.5, len(H22_JOINT_NAMES)),
         )
-    ).to(torch.float64)
+    ).to(torch.float32)
     term = object.__new__(TargetConditionObservation)
-    term._sensors = LiveSensing(term)
+    term._sensors, term._finite = LiveSensing(term), torch.ones(1, dtype=torch.bool)
     term._tracker = SimpleNamespace(
         final_target_palm_position_object=target_position,
         final_target_palm_quaternion_object=target_quaternion,
         final_target_hand_q=target_hand,
     )
     term._hand_joint_limits = torch.empty(
-        num_envs, len(H22_JOINT_NAMES), 2, dtype=torch.float64
+        num_envs, len(H22_JOINT_NAMES), 2, dtype=torch.float32
     )
     term._hand_joint_limits[..., 0] = -1.0
     term._hand_joint_limits[..., 1] = 1.0
@@ -410,7 +410,7 @@ def test_final_condition_is_static_but_target_specific_per_environment() -> None
         slice(10, 32),
     )
     assert torch.equal(
-        before[:, object_index], torch.zeros(num_envs, 1, dtype=torch.float64)
+        before[:, object_index], torch.zeros(num_envs, 1, dtype=torch.float32)
     )
     assert not torch.equal(
         before[0, target_position_columns], before[1, target_position_columns]

@@ -24,8 +24,9 @@ ContactModel = Literal["point", "hydro"]
 # use up to 71 contacts / 162 rows per world, hydroelastic pads up to 169 / 563). nconmax sizes the pooled contact
 # buffers only (nconmax x worlds; one world may hold more). The point model's njmax: the Kestrel training under a
 # trained policy demands up to 1056 rows per world (P2, 12-20, p2/results/nefc_probe.log: ~250 object-table contacts of a
-# many-hull object pressed onto the table, condim 4) - 2048, about twice the peak (~2.7 GB more at 8192 worlds).
-_CAPACITY = {"point": (192, 2048), "hydro": (384, 1024)}
+# many-hull object pressed onto the table, condim 4), the later trainings on all 200 basic objects at most 807 - 1280 (1000
+# rows take 2.0 to 2.6 GiB at 8192 worlds). A world beyond it is a solver fault: its episode counts nowhere (core/newton/solver_health.py).
+_CAPACITY = {"point": (192, 1280), "hydro": (384, 1024)}
 
 SHAPE_PAIRS_PER_WORLD = 736
 """Broad-phase candidate-pair capacity per world of the Kestrel scene (``PairFrictionMJWarpSolverCfg

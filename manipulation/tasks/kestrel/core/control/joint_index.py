@@ -15,13 +15,18 @@ def select_joints(values: torch.Tensor, owner, ids_attr: str) -> torch.Tensor:
     ids = getattr(owner, ids_attr)
     if isinstance(ids, (slice, torch.Tensor)):
         return values[:, ids]
-    key = tuple(ids)
+    return values.index_select(1, joint_index(owner, ids_attr, values.device))
+
+
+def joint_index(owner, ids_attr: str, device) -> torch.Tensor:
+    """(J,) int64 the cached device copy of the stored joint-id list."""
+    key = tuple(getattr(owner, ids_attr))
     cache_name = f"_fixed{ids_attr}_index"
     cached = owner.__dict__.get(cache_name)
-    if cached is None or cached[0] != key or cached[1].device != values.device:
-        cached = (key, torch.tensor(key, dtype=torch.long, device=values.device))
+    if cached is None or cached[0] != key or cached[1].device != device:
+        cached = (key, torch.tensor(key, dtype=torch.long, device=device))
         setattr(owner, cache_name, cached)
-    return values.index_select(1, cached[1])
+    return cached[1]
 
 
 def setter_joint_ids(owner, ids_attr: str, device):
@@ -149,6 +154,6 @@ def explicit_hand_group(robot, joint_names, device, purpose: str) -> tuple[Newto
     return group, torch.tensor([group.joint_names.index(name) for name in names], device=device)
 
 
-__all__ = ['NewtonPDGroup', 'actuator_groups', 'drive_actuator', 'explicit_hand_group', 'joint_effort_limits',
+__all__ = ['NewtonPDGroup', 'actuator_groups', 'drive_actuator', 'explicit_hand_group', 'joint_effort_limits', 'joint_index',
            'select_joints', 'setter_joint_ids']
 

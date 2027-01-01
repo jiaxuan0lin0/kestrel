@@ -89,11 +89,11 @@ PRIVILEGED_TOKENS = {
 KEYPOINT_TOKENS = (*FINGERS, "palm")
 MEMORIES = ("one", "each")
 # The rows of the smaller compiled chunk: the replays of the continuation pool, a few episodes' windows at a time.
-SMALL_CHUNK = 512
+SMALL_CHUNK = 1024
 ENTITY_TOKENS_KIND = "entity_tokens/v1"
 ENTITY_TOKENS_CONFIG = {
     "kind": ENTITY_TOKENS_KIND, "layers": 4, "width": 256, "head_dim": 32, "output": 1024, "scale_init": 0.1,
-    "dtype": "bfloat16", "chunk_rows": 4096, "activation_checkpoint": True, "compiled": True, "memory": "one", "fusion": False,
+    "dtype": "bfloat16", "chunk_rows": 8192, "activation_checkpoint": True, "compiled": True, "memory": "one", "fusion": False,
 }
 
 
@@ -416,7 +416,7 @@ def build_entity_tokens(model) -> EntityTokens:
 
 
 def apply_entity_tokens(train_cfg: dict) -> None:
-    """agent.entity_token_layers / _layers_before / _width / _compile / _memory and agent.entity_memory_fusion: with layers, the
+    """agent.entity_token_layers / _layers_before / _width / _compile / _chunk_rows / _memory and agent.entity_memory_fusion: with layers, the
     entity tokens read both models' hand-object attention in place of its own readout (after apply_hand_object_attention, before
     the models are built). agent.micro_batches: the update has a part of a minibatch in memory at a time and keeps the tokens'
     activations."""
@@ -430,6 +430,7 @@ def apply_entity_tokens(train_cfg: dict) -> None:
     for role, goal_group in (("actor", GOAL_GROUP), ("critic", TRUE_STATE_GROUPS[GOAL_GROUP])):
         train_cfg[role]["entity_tokens"] = {**ENTITY_TOKENS_CONFIG, "layers": train_cfg["entity_token_layers"],
                                             "width": width, "compiled": train_cfg["entity_token_compile"], "memory": memory,
+                                            "chunk_rows": train_cfg["entity_token_chunk_rows"],
                                             "fusion": train_cfg["entity_memory_fusion"],
                                             "activation_checkpoint": train_cfg["micro_batches"] == 1, "goal_group": goal_group}
         if train_cfg["entity_token_layers_before"]:

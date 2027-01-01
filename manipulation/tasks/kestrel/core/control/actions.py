@@ -27,7 +27,8 @@ from manipulation.robots import (
 from manipulation.h22_coupled_limits import CoupledSoftLimits
 from manipulation.h22_joint_limits import h22_joint_limits_rad
 from manipulation.tensor_checks import require
-from manipulation.tensor_rows import fill_rows
+from manipulation.tasks.kestrel.core.kernels.row_fills import row_fills
+from manipulation.tensor_rows import fill_rows, row_index
 from manipulation.tasks.kestrel.core.constants import POLICY_FREQUENCY_HZ
 from manipulation.tasks.kestrel.core.control.joint_index import (
     joint_effort_limits,
@@ -602,8 +603,8 @@ class H22MITAction(ActionTerm):
                 "bounded by E since 2026-11-05 - regenerate states recorded before.")
 
     def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
-        ids = slice(None) if env_ids is None else env_ids
-        asset_env_ids = None if isinstance(ids, slice) else ids
+        ids = row_index(env_ids)
+        asset_env_ids = None if isinstance(ids, slice) else env_ids
         hand_joint_pos = select_joints(self._asset.data.joint_pos.torch, self, "_joint_ids")
         # A pending reset command (set_reset_command) replaces the measured joints as the held target; the staged reset
         # feed-forward (set_reset_command, set_reset_feedforward; zero unless staged) is the held feed-forward torque.
@@ -616,10 +617,9 @@ class H22MITAction(ActionTerm):
         self._controller.set_feedforward_effort(torch.where(
             reset.unsqueeze(-1), self._reset_feedforward.to(self._controller.feedforward_effort.dtype),
             self._controller.feedforward_effort))
-        fill_rows(self._reset_command_pending, ids, False)
-        fill_rows(self._reset_feedforward, ids, 0.0)
-        fill_rows(self._raw_actions, ids, 0.0)
-        fill_rows(self._feedforward_discard.value, ids, 0.0)
+        row_fills(self, self._reset_command.device)(ids, (
+            (self._reset_command_pending, False), (self._reset_feedforward, 0.0), (self._raw_actions, 0.0),
+            (self._feedforward_discard.value, 0.0)))
         self._asset.actuators.target_command.set_position_index(
             value=hand_joint_pos[ids],
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),

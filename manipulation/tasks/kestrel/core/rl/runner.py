@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import gc
 import os
 from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
@@ -567,6 +568,10 @@ class StageRunner(OnPolicyRunner):
         before rank 0 alone calls save() of the model file."""
 
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool = False) -> None:
+        # What is built by now lives as long as the run. A full garbage collection would walk all of it now and then, which stops
+        # this rank, and with it every other one, for about two seconds.
+        gc.collect()
+        gc.freeze()
         if self._loaded_iteration_completed:
             # A checkpoint's "iter" is the last iteration it completed, and OnPolicyRunner.learn starts at
             # current_learning_iteration: it would run that iteration's label again (and at a save interval save over the

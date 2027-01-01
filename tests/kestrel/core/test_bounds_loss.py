@@ -10,7 +10,7 @@ from tensordict import TensorDict
 
 from manipulation.tasks.kestrel.core.control.command_chain import COMMAND_CHAIN_KEY, ArmChainConstants
 from manipulation.tasks.kestrel.core.rl.model.d2 import SPLIT_GROUP
-from manipulation.tasks.kestrel.core.rl.ppo import _BoundsLoss
+from manipulation.tasks.kestrel.core.rl.ppo import _bound_terms, _BoundsLoss, _compiled_bound_terms
 from manipulation.tasks.kestrel.core.rl.runner_cfg import RunnerCfg
 
 C1, C2, SOFT, ALLOWANCE = 1e-4, 1e-3, 1.1, 0.1
@@ -118,3 +118,33 @@ def test_a_share_without_samples_and_a_ratio_without_a_surrogate_gradient_are_no
     assert metrics["bounds/arm_grad_norm_ratio"] == pytest.approx(0.5)
     assert "bounds/hand_at_bound_lead_share" not in metrics and "bounds/hand_grad_norm_ratio" not in metrics
     assert all(value == value for value in metrics.values())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_the_compiled_term_equals_the_eager_one():
+    """On random states with every clip of the chain in use: the term, its gradient and the readouts, to the last digits of fp32."""
+    device, rows = "cuda:0", 4096
+    generator = torch.Generator(device).manual_seed(1)
+
+    def uniform(columns, low, high):
+        return low + (high - low) * torch.rand(rows, columns, device=device, generator=generator)
+
+    arm = ArmChainConstants(lower=torch.full((7,), -1.0, device=device), upper=torch.full((7,), 1.0, device=device),
+                            max_speed=torch.linspace(0.5, 2.0, 7, device=device), windup=torch.full((7,), 0.2, device=device),
+                            acceleration_step=5.0 * DT, dt=DT)
+    mean, load = 1.6 * uniform(29, -1.0, 1.0), uniform(22, 0.0, 1.0)
+    split = torch.cat((uniform(22, -1.0, 1.0), uniform(22, -3.0, 3.0), uniform(22, -2.0, 0.0), uniform(22, 0.0, 2.0),
+                       uniform(22, 1.0, 3.0), uniform(22, -1.0, 1.0)), dim=-1)
+    reading = uniform(7, -1.1, 1.1)
+    chain = torch.cat((reading, reading + uniform(7, -0.2, 0.2), uniform(7, -1.0, 1.0), reading), dim=-1)
+
+    def run(function):
+        latent = mean.clone().requires_grad_(True)
+        term, readouts = function(latent, load, split, chain, arm, 7, C1, SOFT, C2, ALLOWANCE)
+        (gradient,) = torch.autograd.grad(term.sum(), latent)
+        return term.detach(), gradient, readouts.detach()
+
+    eager, compiled = run(_bound_terms), run(_compiled_bound_terms())
+    assert all(bool((group > 0).any()) for group in (eager[0], eager[1][:, :7].abs(), eager[1][:, 7:].abs(), eager[2]))
+    for value, expected in zip(compiled, eager):
+        torch.testing.assert_close(value, expected, rtol=1e-5, atol=1e-8)

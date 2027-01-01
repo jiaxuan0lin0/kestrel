@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
 import time
 from collections.abc import Callable
@@ -207,6 +208,36 @@ class _NoiseScaleRecorder:
             self._add(1, "rollout_count", (keep & (flat >= 1.0)).sum())
 
 
+def _bound_terms(mean: torch.Tensor, load: torch.Tensor, split: torch.Tensor, chain: torch.Tensor, arm, base: int, coef: float,
+                 soft_bound: float, state_coef: float, allowance: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """The bounds loss of the rows of mean latents ``mean`` (M, 29) in their stored states (_BoundsLoss), and both groups'
+    MINIBATCH_FIELDS."""
+    from ..control.command_chain import chain_discards
+
+    discards = chain_discards(mean, load, split, chain, arm)
+    excess = torch.relu(mean.abs() - soft_bound)
+    # Per group: the mean latents' excess, the channels' discards, the joints' lead and which joints the chain cuts.
+    groups = ((excess[:, :base], discards.arm, discards.arm_lead, discards.arm > 0.0),
+              (excess[:, base:], torch.cat((discards.hand_position, discards.hand_feedforward), dim=-1),
+               discards.hand_drive, (discards.hand_position > 0.0) | (discards.hand_feedforward > 0.0)))
+    terms, readouts = [], []
+    for group_excess, discard, lead, at_bound in groups:
+        global_term = coef * group_excess.square().sum(dim=-1)
+        state_term = state_coef * torch.relu(discard - allowance).square().sum(dim=-1)
+        terms.append(global_term + state_term)
+        readouts.append(torch.stack((
+            (group_excess > 0.0).float().mean(), (discard > allowance).any(dim=-1).float().mean(),
+            discard.detach().mean(), global_term.detach().mean(), state_term.detach().mean(),
+            torch.where(at_bound, lead.detach(), 0.0).sum(), at_bound.sum().to(lead.dtype))))
+    return terms[0] + terms[1], torch.cat(readouts)
+
+
+@functools.cache
+def _compiled_bound_terms():
+    """``_bound_terms`` compiled: one graph per number of rows; on CUDA its 200 operations and their backward are a few programs."""
+    return torch.compile(_bound_terms, fullgraph=True, dynamic=False)
+
+
 class _BoundsLoss:
     """The bounds loss on the FR3 D2 policy mean (agent.algorithm.bounds_loss_*; 12-11, with the clipped action map),
     hand and arm alike. Per sample of a sequence minibatch, with mu the 29 mean latents (7 arm, 22 hand net drives):
@@ -259,13 +290,12 @@ class _BoundsLoss:
 
     def minibatch(self, mean: torch.Tensor) -> torch.Tensor:
         """The per-sample bound term of this minibatch's mean latents (steps, lanes, 29) in its stored states."""
-        from ..control.command_chain import COMMAND_CHAIN_KEY, chain_discards
+        from ..control.command_chain import COMMAND_CHAIN_KEY
         from .model.d2 import SPLIT_GROUP
         from .sequence_storage import unpad
 
         if self.chain is None or self._masks is None or self._actions is None:
             raise RuntimeError("The bounds loss needs its chain constants and the minibatch's observations and actions.")
-        arm = self.chain
         # The unpadded output's (steps, lanes) samples are the mask's valid entries: their count is known, so the index
         # needs no host synchronization (nonzero_static; masks.T.nonzero's order).
         length = len(self._masks)
@@ -276,27 +306,14 @@ class _BoundsLoss:
         split = unpad(self._obs[SPLIT_GROUP], steps, length).reshape(flat.shape[0], -1).to(flat)
         chain = unpad(self._obs[COMMAND_CHAIN_KEY], steps, length).reshape(flat.shape[0], -1).to(flat)
         load = self._actions.reshape(flat.shape[0], -1)[:, dim:].to(flat)
+        if not load.shape[1]:
+            # A hand without feed-forward stores no load estimates: every drive is its joint target's.
+            load = torch.zeros_like(flat[:, self.base_dim:])
         self._obs = self._masks = self._actions = None
-        discards = chain_discards(flat, load, split, chain, arm)
-        base = self.base_dim
-        excess = torch.relu(flat.abs() - self.soft_bound)
-        # Per group: the mean latents' excess, the channels' discards, the joints' lead and which joints the chain cuts.
-        groups = ((excess[:, :base], discards.arm, discards.arm_lead, discards.arm > 0.0),
-                  (excess[:, base:], torch.cat((discards.hand_position, discards.hand_feedforward), dim=-1),
-                   discards.hand_drive, (discards.hand_position > 0.0) | (discards.hand_feedforward > 0.0)))
-        terms, readouts = [], []
-        for group_excess, discard, lead, at_bound in groups:
-            global_term = self.coef * group_excess.square().sum(dim=-1)
-            state_term = self.state_coef * torch.relu(discard - self.allowance).square().sum(dim=-1)
-            terms.append(global_term + state_term)
-            with torch.no_grad():
-                lead = lead.detach()
-                readouts.append(torch.stack((
-                    (group_excess > 0.0).float().mean(), (discard > self.allowance).any(dim=-1).float().mean(),
-                    discard.mean(), global_term.mean(), state_term.mean(),
-                    torch.where(at_bound, lead, torch.zeros_like(lead)).sum(), at_bound.sum().to(lead.dtype))))
-        per_sample = terms[0] + terms[1]
-        self.minibatches.append(torch.cat(readouts))
+        terms = _compiled_bound_terms() if flat.is_cuda else _bound_terms
+        per_sample, readouts = terms(flat, load, split, chain, self.chain, self.base_dim, self.coef, self.soft_bound,
+                                     self.state_coef, self.allowance)
+        self.minibatches.append(readouts.detach())
         if self._probe and mean.requires_grad:
             self._probe -= 1
             self._probe_gradients(mean, per_sample)
@@ -707,7 +724,7 @@ class KestrelPPO(PPO):
         if self.bounds_loss_coef or self.bounds_loss_state_coef:
             # The FR3 D2 actor: 7 arm latents, then the hand's 22 net-drive latents (core/rl/model/d2.py).
             layout = getattr(getattr(self.actor, "distribution", None), "layout", None)
-            if (layout is None or layout.vector_groups or getattr(self.actor, "split_group", None) is None
+            if (layout is None or layout.vector_groups
                     or not self.actor.is_recurrent or self.entropy_coef != 1.0 or self.schedule != "adaptive"
                     or self.desired_kl is None):
                 # Its readout rides the KL's (adaptive schedule); its term enters through the entropy's (coefficient 1).
@@ -1057,8 +1074,9 @@ class KestrelPPO(PPO):
 
     def _accumulated_update(self, actor, critic) -> dict[str, float]:
         """rsl_rl's PPO.update with the gradient of every minibatch accumulated over ``micro_batches`` parts of whole lanes: a
-        network keeps its activations for one part at a time, the actor's before the critic's. ``actor``, ``critic``: the models
-        behind the update's views (self.actor, self.critic).
+        network keeps its activations for one part at a time. All the actor's parts come first: its gradient is summed over the
+        GPUs while the critic's parts run (the networks share nothing). ``actor``, ``critic``: the models behind the update's
+        views (self.actor, self.critic).
 
         Every loss is a mean over the minibatch's rows, so a part's own mean times its share of the rows is its term of it; the
         closed-gate loss, whose gradient does not pass through that factor, and the bound term's probe take the share
@@ -1068,34 +1086,44 @@ class KestrelPPO(PPO):
         sapg, teacher = self.sapg, self.split_teacher
         shared = [model for model in (actor, critic, self._bounds_loss) if model is not None]
         losses = torch.zeros(3, dtype=torch.float64, device=self.device)
-        for batch in self.storage.recurrent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs):
-            self.optimizer.zero_grad()
-            distributions, caches = [], []
-            for lanes, share, part in minibatch_parts(batch, self.micro_batches):
+
+        def each_part(parts):
+            for lanes, share, part in parts:
                 for holder in shared:
                     holder.minibatch_share = share
                 with contextlib.nullcontext() if sapg is None else sapg.part(lanes):
-                    self.actor(part.observations, masks=part.masks, hidden_state=part.hidden_states[0], stochastic_output=True)
-                    ratio = torch.exp(self.actor.get_output_log_prob(part.actions) - part.old_actions_log_prob.squeeze(-1))
-                    clipped = ratio.clamp(1.0 - self.clip_param, 1.0 + self.clip_param)
-                    advantages = part.advantages.squeeze(-1)
-                    surrogate = torch.max(-advantages * ratio, -advantages * clipped).mean()
-                    entropy = self.actor.output_entropy.mean()
-                    ((surrogate - self.entropy_coef * entropy) * share).backward()
-                    distributions.append([value.detach() for value in actor.output_distribution_params])
-                    if teacher is not None:
-                        caches.append(actor.update_cache)
-                    values = self.critic(part.observations, masks=part.masks, hidden_state=part.hidden_states[1])
-                    value = (part.returns - values).pow(2).mean()
-                    (self.value_loss_coef * value * share).backward()
-                losses += share * torch.stack((value, surrogate, entropy)).detach()
+                    yield share, part
+
+        for batch in self.storage.recurrent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs):
+            self.optimizer.zero_grad()
+            distributions, caches, parts = [], [], list(minibatch_parts(batch, self.micro_batches))
+            for share, part in each_part(parts):
+                self.actor(part.observations, masks=part.masks, hidden_state=part.hidden_states[0], stochastic_output=True)
+                ratio = torch.exp(self.actor.get_output_log_prob(part.actions) - part.old_actions_log_prob.squeeze(-1))
+                clipped = ratio.clamp(1.0 - self.clip_param, 1.0 + self.clip_param)
+                advantages = part.advantages.squeeze(-1)
+                surrogate = torch.max(-advantages * ratio, -advantages * clipped).mean()
+                entropy = self.actor.output_entropy.mean()
+                ((surrogate - self.entropy_coef * entropy) * share).backward()
+                distributions.append([value.detach() for value in actor.output_distribution_params])
+                if teacher is not None:
+                    caches.append(actor.update_cache)
+                losses[1:] += share * torch.stack((surrogate, entropy)).detach()
+            reduced = [self._reduce_gradients(actor)] if self.is_multi_gpu else []
+            for share, part in each_part(parts):
+                values = self.critic(part.observations, masks=part.masks, hidden_state=part.hidden_states[1])
+                value = (part.returns - values).pow(2).mean()
+                (self.value_loss_coef * value * share).backward()
+                losses[0] += share * value.detach()
             with torch.inference_mode():
                 self.actor.get_kl_divergence(batch.old_distribution_params, tuple(torch.cat(p, 1) for p in zip(*distributions)))
             if teacher is not None:
                 actor.join_update_caches(caches, batch)
                 teacher.step_minibatch(None if sapg is None else sapg.current_valid)
             if self.is_multi_gpu:
-                self.reduce_parameters()
+                reduced.append(self._reduce_gradients(critic))
+            for finish in reduced:
+                finish()
             for model in (actor, critic):
                 torch.nn.utils.clip_grad_norm_(model.parameters(), self.max_grad_norm)
             for group in self.optimizer.param_groups:
@@ -1106,6 +1134,21 @@ class KestrelPPO(PPO):
         self.storage.clear()
         return dict(zip(("value", "surrogate", "entropy"),
                         (losses / (self.num_learning_epochs * self.num_mini_batches)).tolist()))
+
+    def _reduce_gradients(self, model) -> Callable[[], None]:
+        """Starts the sum of a network's gradients over the GPUs. The returned call puts their mean in place; the card waits for the
+        sum there, not the host."""
+        grads = [param.grad for param in model.parameters() if param.grad is not None]
+        flat = torch.cat([grad.view(-1) for grad in grads])
+        work = torch.distributed.all_reduce(flat, op=torch.distributed.ReduceOp.SUM, async_op=True)
+
+        def finish() -> None:
+            work.wait()
+            flat.div_(self.gpu_world_size)
+            torch._foreach_copy_(grads, [part.view_as(grad) for part, grad in
+                                         zip(flat.split([grad.numel() for grad in grads]), grads, strict=True)])
+
+        return finish
 
     def _schedule_epoch(self, kls: list[torch.Tensor]) -> None:
         """rl_games' AdaptiveScheduler after one epoch: the epoch's KL over the valid rows of every rank's minibatches
@@ -1781,7 +1824,7 @@ class KestrelPPO(PPO):
         if self._diagnostics is None:
             self._diagnostics = UpdateDiagnostics({"actor": original_actor, "critic": original_critic}, self.device)
         diagnostics = self._diagnostics
-        diagnostics.begin(self.optimizer, raw_returns, self.storage.values, self.micro_batches)
+        diagnostics.begin(self.optimizer, raw_returns, self.storage.values)
         if self.gate_need is not None:
             self.gate_need.begin(self.micro_batches)
         try:

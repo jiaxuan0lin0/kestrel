@@ -52,7 +52,7 @@ def job(tmp_path):
     root, tools, state = tmp_path / "repository", tmp_path / "bin", tmp_path / "state"
     for folder in (root / "train", tools, state):
         folder.mkdir(parents=True)
-    for name in ("slurm.sh", "job.sbatch"):
+    for name in ("slurm.sh", "job.sbatch", "job_large.sbatch"):
         shutil.copy(TRAIN / name, root / "train")
     (root / "train/setup.sh").write_text('echo "$*" > "$STATE/setup"\n')
     (root / "train/launch.sh").write_text(LAUNCH)
@@ -151,17 +151,30 @@ def test_the_file_to_submit_gives_its_settings_and_the_arguments_after_it(job):
     assert process.returncode == 0, output
     assert (state / "launched").read_text().splitlines() == [
         "--name main --updates 200000 --envs 16384 --name x --resume -- "
-        "--target-set tabletop_restmodes env.object_placement=replicated --seed 1"] * 2
+        "--target-set tabletop_restmodes env.object_placement=replicated "
+        "env.sim.physics.solver_cfg.njmax=2048 --seed 1"] * 2
     assert (state / "setup").read_text() == "--repo GayunLam/archive-0417 --prepared\n"
     assert (state / "prepared").read_text() == "--name tabletop\n"
 
 
-def test_the_file_to_submit_asks_for_what_the_job_needs():
+def test_the_file_of_the_large_network_adds_its_network(job):
+    state, process = job("--resume", "--", "--seed", "1", script="job_large.sbatch")
+    output = process.communicate(timeout=60)[0]
+    assert process.returncode == 0, output
+    assert (state / "launched").read_text().splitlines() == [
+        "--name large --updates 200000 --envs 16384 --resume -- "
+        "--target-set tabletop_restmodes env.object_placement=replicated "
+        "env.sim.physics.solver_cfg.njmax=2048 agent.entity_token_width=512 agent.entity_token_layers=8 "
+        "agent.entity_token_layers_before=2 agent.micro_batches=8 agent.entity_token_chunk_rows=8192 --seed 1"] * 2
+
+
+@pytest.mark.parametrize("file", ["job.sbatch", "job_large.sbatch"])
+def test_the_file_to_submit_asks_for_what_the_job_needs(file):
     def options(name):
         lines = (TRAIN / name).read_text().splitlines()
         return {line.removeprefix("#SBATCH ") for line in lines if line.startswith("#SBATCH ")}
 
-    lines = (TRAIN / "job.sbatch").read_text().splitlines()
+    lines = (TRAIN / file).read_text().splitlines()
     first = next(index for index, line in enumerate(lines) if line and not line.startswith("#"))
     assert not any(line.startswith("#SBATCH") for line in lines[first:])  # sbatch reads none after the first command
-    assert options("slurm.sh") < options("job.sbatch")
+    assert options("slurm.sh") - {"--job-name=kestrel"} < options(file)

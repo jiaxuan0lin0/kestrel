@@ -19,6 +19,7 @@ from manipulation.tasks.kestrel.core.checkpoint.schema import (
 )
 from manipulation.tasks.kestrel.core.checkpoint.shared_contract import (
     ACTION_DISTRIBUTION_CLASS,
+    D2_ACTION_DISTRIBUTION_CLASS,
     contract_diff,
     validate_action_configuration,
     validate_actor_distribution,
@@ -525,7 +526,7 @@ def test_playback_rejects_wrong_stage_before_loading_weights(tmp_path, monkeypat
     assert calls == []
 
 
-@pytest.mark.parametrize("change", ["gaussian", "tanh", "clipping", "missing"])
+@pytest.mark.parametrize("change", ["rsl_rl.modules:GaussianDistribution", D2_ACTION_DISTRIBUTION_CLASS, "clipping", "missing"])
 def test_action_configuration_rejects_incompatible_overrides(change):
     cfg = _action_train_cfg()
     if change == "clipping":

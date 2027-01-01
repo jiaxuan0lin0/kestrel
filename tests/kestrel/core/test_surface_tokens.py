@@ -45,9 +45,9 @@ def _patches(cloud, device):
     return SimpleNamespace(**{name: value.to(device) for name, value in vars(table).items()})
 
 
-def _module(cloud, patches, device, seed=0):
+def _module(cloud, patches, device, seed=0, width=256):
     torch.manual_seed(seed)
-    module = st.SurfaceTokens().to(device)
+    module = st.SurfaceTokens(width=width).to(device)
     for attention in (module.now, module.target):
         attention.set_token_table(cloud.points, cloud.normals, cloud.scales)
     module.set_local_features(patches)
@@ -132,13 +132,14 @@ def _output_and_gradients(module, snapshot, target, group, weight):
 
 
 @cuda
-def test_the_kernels_equal_the_torch_operations():
+@pytest.mark.parametrize("width", [256, 512])
+def test_the_kernels_equal_the_torch_operations(width):
     """The tokens and every parameter's gradient to the rounding of the bf16 products; every parameter has a gradient."""
     device = "cuda:0"
     cloud, _ = _table(device)
-    module = _module(cloud, _patches(cloud, device), device)
+    module = _module(cloud, _patches(cloud, device), device, width=width)
     snapshot, target, group, _ = _rows(cloud, 40, 777, device)
-    weight = torch.randn(777, 36, 256, device=device, generator=torch.Generator(device).manual_seed(3))
+    weight = torch.randn(777, 36, width, device=device, generator=torch.Generator(device).manual_seed(3))
     fused, gradients = _output_and_gradients(module, snapshot, target, group, weight)
     module._fused = module._eager
     eager, reference = _output_and_gradients(module, snapshot, target, group, weight)

@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence
 
+from manipulation.tasks.kestrel.core.rl.model import recurrent
 from manipulation.tasks.kestrel.core.rl.model.recurrent import CLOSED_GATE_LOGIT, RecurrentPointNetModel, _ClosedGateLoss
 
 DEVICES = ["cpu", *(["cuda"] if torch.cuda.is_available() else [])]
@@ -121,13 +122,17 @@ def test_the_gate_cost_moves_the_parameters_alone(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_single_steps_a_sequence_and_a_packed_replay_give_nn_lstms_memory(device):
+@pytest.mark.parametrize("block", [None, 30])                                       # 30: 3 of the 7 lanes at a time, in a sequence 1
+def test_single_steps_a_sequence_and_a_packed_replay_give_nn_lstms_memory(device, block, monkeypatch):
+    if block is not None:
+        monkeypatch.setattr(recurrent, "MEMORY_BLOCK_WIDTHS", block)
     torch.manual_seed(2)
     tokens, width, lanes, steps = 11, 256 if device == "cuda" else 32, 7, 20
     model = _Model(tokens, width).to(device)
     x, state = torch.randn(steps, lanes, tokens, width, device=device), tuple(torch.randn(2, tokens, lanes, width, device=device))
     lengths = torch.tensor([20, 17, 17, 9, 4, 1, 1])
-    close = dict(rtol=0, atol=5e-5 if device == "cuda" else 1e-5)
+    # On CUDA the products are TF32's, whose rounding (5e-4 from fp32) depends on the kernel, another one for a single lane.
+    close = dict(rtol=0, atol=1e-5 if device == "cpu" else 5e-5 if block is None else 1e-3)
     with torch.inference_mode():
         out, (h, c) = model._run_lstm(x, state)
         _, (h_packed, c_packed) = model._run_lstm(pack_padded_sequence(x, lengths), state)

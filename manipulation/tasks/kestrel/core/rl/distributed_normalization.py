@@ -15,7 +15,8 @@ def distributed_batch_moments(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tens
     else:
         mean = torch.zeros(shape, device=x.device, dtype=torch.float64)
         m2 = torch.zeros_like(mean)
-    summary = torch.cat((mean.new_tensor([x.shape[0]]), mean.flatten(), m2.flatten()))
+    # The count by a fill: a copy from the host would wait for everything launched before, the last reduction with it.
+    summary = torch.cat((mean.new_full((1,), x.shape[0]), mean.flatten(), m2.flatten()))
     gathered = [torch.empty_like(summary) for _ in range(torch.distributed.get_world_size())]
     torch.distributed.all_gather(gathered, summary)
     moments = torch.stack(gathered)

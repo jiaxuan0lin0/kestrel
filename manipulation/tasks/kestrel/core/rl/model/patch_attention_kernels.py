@@ -1,5 +1,5 @@
-"""The kernels of the surface tokens' pretrained branch (surface_tokens.py): which patches are near a point and how they lie to it
-(Warp), and the attention over them, forward and backward (Triton).
+"""The kernels of the surface tokens' pretrained branch (surface_tokens.py): the first linear map of the patches' features (Triton),
+which patches are near a point and how they lie to it (Warp), and the attention over them, forward and backward (Triton).
 
 A point of the hand reads its 8 nearest patches. For patch t of a point p
 
@@ -43,6 +43,7 @@ PLACE_GAIN = wp.constant(10.0)          # 1 / 0.1 m
 # of 2 to 16 rows, 4 to 16 warps, 1 and 2 stages on an RTX 5090).
 FORWARD, BACKWARD = {"ROWS": 16, "num_warps": 4, "num_stages": 1}, {"ROWS": 4, "num_warps": 8, "num_stages": 2}
 FORWARD_ROWS = 64                       # the rows of a program
+MAP = {"BLOCK": 32, "num_warps": 4, "num_stages": 1}      # the fastest of 16 to 128 patches, 2 to 8 warps on an RTX 5090
 BACKWARD_PARTS = 32                     # the programs of a point: each adds up weight gradients of its own
 
 _vec8i = wp.types.vector(length=8, dtype=wp.int32)
@@ -105,6 +106,43 @@ def _patch_records(snapshot: wp.array2d(dtype=float), snapshot_int: wp.array2d(d
     place = wp.quat_rotate(turn, x - anchor_object) + anchor_palm
     for j in range(3):
         position[m, p, j] = place[j] * PLACE_GAIN
+
+
+# -- the features' linear map ------------------------------------------------------------------------------------------------------
+@triton.jit
+def _map_kernel(features, table, mean_ptr, std_ptr, weight_ptr, out, FEATURES: tl.constexpr, WIDTH: tl.constexpr,
+                PATCHES: tl.constexpr, BLOCK: tl.constexpr):
+    """BLOCK patches of one target: the stored features, standardized, times the weight."""
+    first = tl.program_id(1) * BLOCK
+    patch, feature, column = tl.arange(0, BLOCK), tl.arange(0, FEATURES), tl.arange(0, WIDTH)
+    source = features + (tl.load(table + tl.program_id(0)).to(tl.int64) * PATCHES + first) * FEATURES
+    x = tl.load(source + patch[:, None] * FEATURES + feature[None, :]).to(tl.float32)
+    x = ((x - tl.load(mean_ptr + feature)[None, :]) / tl.load(std_ptr + feature)[None, :]).to(tl.bfloat16)
+    weight = tl.load(weight_ptr + column[:, None] * FEATURES + feature[None, :])
+    y = tl.dot(x, tl.trans(weight)).to(tl.bfloat16)
+    out += (tl.program_id(0).to(tl.int64) * PATCHES + first) * WIDTH
+    tl.store(out + patch[:, None] * WIDTH + column[None, :], y)
+
+
+class PatchMap(torch.autograd.Function):
+    """(T, PATCHES, WIDTH) bf16: ``weight`` (WIDTH, inputs) on the standardized features of every patch of the tables ``table``
+    (T,) of ``features`` (tables, PATCHES, inputs) fp16; a gradient for the weight only."""
+
+    @staticmethod
+    def forward(ctx, weight, features, table, mean, std):
+        out = torch.empty(len(table), PATCHES, WIDTH, dtype=torch.bfloat16, device=features.device)
+        ctx.save_for_backward(features, table, mean, std)
+        if len(table):
+            _map_kernel[(len(table), PATCHES // MAP["BLOCK"])](
+                features, table, mean, std, weight.to(torch.bfloat16).contiguous(), out, FEATURES=features.shape[-1], WIDTH=WIDTH,
+                PATCHES=PATCHES, **MAP)
+        return out
+
+    @staticmethod
+    def backward(ctx, gradient):
+        features, table, mean, std = ctx.saved_tensors
+        x = features[table].float().sub_(mean).div_(std).to(torch.bfloat16)
+        return (gradient.flatten(0, 1).t() @ x.flatten(0, 1)).float(), None, None, None, None
 
 
 # -- the attention ---------------------------------------------------------------------------------------------------------------
@@ -295,5 +333,5 @@ def patch_records(snapshot: torch.Tensor, target: torch.Tensor, group: torch.Ten
     return patch, record, position
 
 
-__all__ = ["GEOMETRY", "HEADS", "HEAD_DIM", "KEYPOINTS", "NEAREST", "PATCHES", "POINTS", "PatchAttention", "RECORD", "WIDTH",
-           "patch_records"]
+__all__ = ["GEOMETRY", "HEADS", "HEAD_DIM", "KEYPOINTS", "NEAREST", "PATCHES", "POINTS", "PatchAttention", "PatchMap", "RECORD",
+           "WIDTH", "patch_records"]

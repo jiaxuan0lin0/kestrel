@@ -1114,13 +1114,13 @@ class TaskStateTracker(ActionTerm):
     def goal_pose_error_at(self, object_pose_w: torch.Tensor, palm_pose_w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """:meth:`goal_pose_error` of given object and palm world poses (N, 7) each - the actor's measured reading
         (core/sensing/sensor_model.py): the final target's position and rotation vector in the palm frame."""
-        palm_position_object, palm_quaternion_object = subtract_frame_transforms(
-            object_pose_w[:, :3], object_pose_w[:, 3:7], palm_pose_w[:, :3], palm_pose_w[:, 3:7])
-        position_palm, quaternion_palm = subtract_frame_transforms(
-            palm_position_object, palm_quaternion_object,
-            self._final_target_palm_position_object, self._final_target_palm_quaternion_object)
-        return (torch.nan_to_num(position_palm, nan=0.0, posinf=0.0, neginf=0.0),
-                torch.nan_to_num(axis_angle_from_quat(quaternion_palm), nan=0.0, posinf=0.0, neginf=0.0))
+        from manipulation.tasks.kestrel.core.mdp import observation_kernels as kernels
+
+        position, rotation = (object_pose_w.new_empty(len(object_pose_w), 3) for _ in range(2))
+        kernels.launch(self, kernels.goal_pose_error_at, len(position), (
+            object_pose_w, palm_pose_w, self._final_target_palm_position_object, self._final_target_palm_quaternion_object,
+            position, rotation))
+        return position, rotation
 
     def final_target_pose_errors(self):
         return self._palm_errors_to(

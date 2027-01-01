@@ -166,16 +166,16 @@ def _targets(ids, rng):
     return out
 
 
-def _way(tip_path, targets, grasps, robot, device, field, sdf_path, noise_std=1.0):
+def _way(tip_path, targets, grasps, robot, device, field, sdf_path, noise_std=1.0, detour_weight=hr.DETOUR_WEIGHT):
     """HandNodeWay with the synthetic fields' digests (the table bound to the synthetic scene first, as a publish
     binds a set's table)."""
     hn.bind_way_table(rope_helpers.SCENE_DIGEST, tip_path)
     return hn.HandNodeWay(NODES, tip_path, targets, grasps, robot, device, field, sdf_path,
-                          rope_helpers.SCENE_DIGEST, rope_helpers.GRASP_DIGEST, noise_std=noise_std)
+                          rope_helpers.SCENE_DIGEST, rope_helpers.GRASP_DIGEST, detour_weight, noise_std=noise_std)
 
 
 def _term(tmp_path, tip_path, targets, grasps, robot, device, rng, *, objects=2, reference=None,
-          bias=0.0, radius=None, noise_std=1.0):
+          bias=0.0, radius=None, noise_std=1.0, detour_weight=hr.DETOUR_WEIGHT):
     """HandNodeWay of ``targets`` (``grasps`` target id -> grasp id) with a synthetic rope field of them
     (rope_helpers.write_field; ``reference`` the grasps' chains in sorted grasp order, ``bias`` each node's excess at
     the reference; the grasps on the objects in turn) and signed-distance grids of its ``objects`` objects; returns the
@@ -183,7 +183,7 @@ def _term(tmp_path, tip_path, targets, grasps, robot, device, rng, *, objects=2,
     field = rope_helpers.write_field(tmp_path / "field", grasps, rng, objects=objects, reference=reference, bias=bias,
                                      ob=np.arange(len(set(grasps.values()))) % objects)
     dense = _write_sdf(tmp_path / "sdf.npz", objects, rng, radius)
-    return _way(tip_path, targets, grasps, robot, device, field, tmp_path / "sdf.npz", noise_std), dense
+    return _way(tip_path, targets, grasps, robot, device, field, tmp_path / "sdf.npz", noise_std, detour_weight), dense
 
 
 def _angle(rotation):
@@ -670,6 +670,40 @@ def test_a_zero_noise_std_keeps_eps_zero_through_resets(tmp_path, device):
     torch.testing.assert_close(tracker.target_chain_value_m[ids], full[ids], rtol=0, atol=1e-6, equal_nan=True)
 
 
+@pytest.mark.parametrize("device", _devices())
+def test_a_zero_detour_weight_leaves_the_straight_distances_and_loads_no_field(tmp_path, device, monkeypatch):
+    """hand_rope_detour_weight 0: the field is never loaded, the chain values are the float64 sums of the straight distances
+    and the depth charge - at a tick, after a reset and for a restore's rows - and every other output of the term keeps
+    the bits it has with the field."""
+    for name in ("field", "straight"):
+        (tmp_path / name).mkdir()
+    with_field, reference, _, _ = _setup(tmp_path / "field", device, n=64, noise_std=0.0)
+    with_field(reference)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the detour field was loaded")
+
+    monkeypatch.setattr(torch.jit, "load", refuse)
+    way, tracker, expected, _ = _setup(tmp_path / "straight", device, n=64, noise_std=0.0, detour_weight=0.0)
+    way(tracker)
+    value = tracker.target_chain_value_m.clone()
+    straight = np.where(expected["ok"], rope_helpers.aggregate(expected["charged"], hr.CHAIN_VALID), np.nan)
+    np.testing.assert_allclose(value.cpu().double().numpy(), straight, rtol=0, atol=2e-6, equal_nan=True)
+    chains = torch.isfinite(value)
+    assert bool(chains.any()) and bool((reference.target_chain_value_m[chains] > value[chains] + 1e-3).any())
+    for name in ("target_node_way_m", "target_node_angle_rad", "target_node_way_max_m", "target_node_angle_max_rad",
+                 "target_approach_angle_rad", "target_reference_height_m"):
+        assert torch.equal(getattr(tracker, name).nan_to_num(-1.0), getattr(reference, name).nan_to_num(-1.0)), name
+    ids = torch.tensor([3, 10, 11, 40], device=device)
+    way.reset(ids, 64)
+    tracker._endpoint_sample = False
+    way(tracker)
+    assert torch.equal(tracker.target_chain_value_m.nan_to_num(-1.0), value.nan_to_num(-1.0))
+    tracker.target_chain_value_m.fill_(-1.0)
+    way.rows(tracker, ids)
+    assert torch.equal(tracker.target_chain_value_m[ids].nan_to_num(-1.0), value[ids].nan_to_num(-1.0))
+
+
 def _count_field(way):
     """Wrap the rope field's forward: the batch sizes of its calls (list, appended per call)."""
     calls, field = [], way.rope.field
@@ -761,6 +795,27 @@ def test_the_refresh_reuses_the_excess_and_a_reset_or_restore_recomputes_its_row
     assert calls[-1] == hr.ROW_BUCKET_MIN
     torch.testing.assert_close(tracker.target_chain_value_m[rows], full[rows], rtol=0, atol=1e-6, equal_nan=True)
     torch.testing.assert_close(way.rope.excess[rows], excess[rows], rtol=0, atol=1e-6)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the recordings are CUDA graphs")
+def test_the_recorded_field_gives_the_plain_forwards_bits_at_every_batch_size(tmp_path):
+    """hand_rope.RecordedField: a replay on new inputs has the bits of the field's own (specialized) forward, whatever batch
+    size was replayed in between, and leaves its inputs alone."""
+    way, tracker, _, _ = _setup(tmp_path, "cuda:0", n=64)
+    way(tracker)
+    recorded, b = way.rope.field, way.rope.buffers
+    generator = torch.Generator("cuda:0").manual_seed(5)
+    for size in (64, 16, 32, 64, 16, 64):
+        for _ in range(2):
+            rows = torch.randint(64, (size,), device="cuda:0", generator=generator)
+            nodes = b["nodes"][rows] + 0.01 * torch.randn(size, *b["nodes"].shape[1:], device="cuda:0", generator=generator)
+            eps = torch.randn(size, way.rope.eps.shape[1], device="cuda:0", generator=generator)
+            given = (nodes.clone(), b["row"][rows], eps.clone())
+            with torch.no_grad():
+                replayed = recorded(nodes, given[1], eps).clone()
+                for _ in range(4):                  # TorchScript specializes a new batch size in its first calls
+                    plain = recorded.field(*given)
+            assert torch.equal(replayed, plain) and torch.equal(nodes, given[0]) and torch.equal(eps, given[2])
 
 
 def test_the_row_buckets_are_powers_of_two_from_the_minimum():

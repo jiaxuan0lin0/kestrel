@@ -42,7 +42,6 @@ from manipulation.tasks.kestrel.core.kernels.warp_math import (
     nan_to_num_t,
     reciprocal_f32,
     torch_clamp_max_t,
-    torch_clamp_min_t,
     torch_clamp_t,
     torch_lane_add_t,
     torch_maximum_t,
@@ -52,6 +51,8 @@ from manipulation.tasks.kestrel.core.kernels.warp_math import (
 )
 from manipulation.tasks.kestrel.core.sensing.hand_over_limit_tick import pseudo_huber_t
 from manipulation.tasks.kestrel.core.sensing.reference_pose_kernel import (
+    axis_angle_t,
+    geodesic_error_t,
     palm_in_object_t,
     quat_apply_t,
     quat_inv_t,
@@ -65,37 +66,6 @@ wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 
 _HAND_JOINTS = 22
 _POSE = 7
-
-
-@wp.func
-def geodesic_error_t(q: wp.vec4, target: wp.vec4, tiny: float):
-    """pose_metrics.quaternion_geodesic_error_rad: both normalised (norms clamped at the float32 tiny), the relative
-    rotation target * conj(q), 2 atan2(|xyz|, |w|)."""
-    qn = torch_clamp_min_t(torch_norm4_t(q), tiny)
-    tn = torch_clamp_min_t(torch_norm4_t(target), tiny)
-    a = wp.vec4(q[0] / qn, q[1] / qn, q[2] / qn, q[3] / qn)
-    b = wp.vec4(target[0] / tn, target[1] / tn, target[2] / tn, target[3] / tn)
-    relative = quat_mul_t(b, wp.vec4(-a[0], -a[1], -a[2], a[3]))
-    return 2.0 * wp.atan2(torch_norm3_t(wp.vec3(relative[0], relative[1], relative[2])), wp.abs(relative[3]))
-
-
-@wp.func
-def axis_angle_t(q: wp.vec4):
-    """isaaclab.utils.math.axis_angle_from_quat (eps 1e-6): the w >= 0 hemisphere, the angle 2 atan2(|xyz|, w), xyz over
-    sin(angle / 2) / angle (its Taylor value 1/2 - angle^2 / 48 at or below eps)."""
-    sign = float(1.0)
-    if q[3] < 0.0:
-        sign = -1.0
-    x = q[0] * sign
-    y = q[1] * sign
-    z = q[2] * sign
-    angle = 2.0 * wp.atan2(torch_norm3_t(wp.vec3(x, y, z)), q[3] * sign)
-    scale = float(0.0)
-    if wp.abs(angle) <= 1.0e-6:
-        scale = 0.5 - angle * angle / 48.0
-    else:
-        scale = wp.sin(0.5 * angle) / angle
-    return wp.vec3(x / scale, y / scale, z / scale)
 
 
 @wp.kernel
@@ -357,4 +327,4 @@ class TargetMetricsKernel:
         return quality, bounded_penalty_cost, eligible
 
 
-__all__ = ["TargetMetricsKernel", "axis_angle_t", "geodesic_error_t"]
+__all__ = ["TargetMetricsKernel"]

@@ -160,6 +160,7 @@ class BalancedFailureTail(ManagerTermBase):
             self._ladder_counts = cohort.LadderTailCounts(env.device, float(env.step_dt), layout.K,
                                                           layout.final_hold_row)
             self._ladder_labels = layout.labels()
+            self._settle = cohort.SettleStep(env.num_envs, env.device)
         # Per-environment episode state and the per-block schedule, in plain objects (not continuation state).
         self.episodes = SimpleNamespace(kappa=torch.zeros(n, device=env.device),
                                         start_update=torch.zeros(n, dtype=torch.long, device=env.device),
@@ -273,17 +274,17 @@ class BalancedFailureTail(ManagerTermBase):
         for name in self.time_out_names:
             timed_out |= manager.get_term(name)
         timed_out &= ~failed & ~succeeded
-        # Discounted per-episode cost rate of the step that just happened (j = elapsed, 1-based).
-        weight = self._fixed_discount_powers[(elapsed - 1).clamp(0, self.horizon)]
-        self.episodes.cost_num += weight * self._step_cost()
-        self.episodes.cost_den += weight * self.dt
         # A solver-faulted ending (core/newton/solver_health.py) has no task outcome: no cohort, failure or wait row.
-        ended = manager.dones & ~fault_mask(env)
-        blocks = self._policy_blocks()
-        remaining = (self.horizon - elapsed).clamp(0, self.horizon)
-        tail = torch.where(failed, self.episodes.kappa * self._fixed_unit_tail[remaining], torch.zeros_like(remaining,
-                                                                                                          dtype=torch.float32))
-        if self._ladder is None:
+        faulted, blocks, ladder = fault_mask(env), self._policy_blocks(), self._ladder
+        if ladder is None:
+            # Discounted per-episode cost rate of the step that just happened (j = elapsed, 1-based).
+            weight = self._fixed_discount_powers[(elapsed - 1).clamp(0, self.horizon)]
+            self.episodes.cost_num += weight * self._step_cost()
+            self.episodes.cost_den += weight * self.dt
+            ended = manager.dones & ~faulted
+            remaining = (self.horizon - elapsed).clamp(0, self.horizon)
+            tail = torch.where(failed, self.episodes.kappa * self._fixed_unit_tail[remaining],
+                               torch.zeros_like(remaining, dtype=torch.float32))
             # g's success share: hover-start episodes only; the waiting path's cost (c_hat) keeps every time-out. The
             # cohort counts are sums of 0 / 1 (exact in any order): every environment adds its share to its block's
             # row, 0 unless it ended counted (no host selection).
@@ -292,15 +293,21 @@ class BalancedFailureTail(ManagerTermBase):
             self.counters.cohorts.index_put_((slots, blocks, torch.zeros_like(slots)), succeeded.float() * counted,
                                              accumulate=True)
             self.counters.cohorts.index_put_((slots, blocks, torch.ones_like(slots)), counted, accumulate=True)
+            # Every environment's ending time-out adds its episode's cost rate to its own row (summed per block once per
+            # update; no host selection).
+            waits = ended & timed_out
+            rates = self.episodes.cost_num / self.episodes.cost_den.clamp_min(1e-9)
+            self.counters.waits += torch.stack((torch.where(waits, rates, 0.0), waits.float()), dim=1)
         else:
+            # The same step in one launch, with the ladder's episodes: one is settled where it ends on the way to its first
+            # goal or where it reaches that goal and the next one is due (``ended_*`` is latched there); an episode the
+            # solver fault ends at that boundary is not.
+            settled, tail = self._settle(
+                failed, timed_out, manager.dones, faulted, self._step_cost(), elapsed, self._fixed_discount_powers,
+                self._fixed_unit_tail, self.episodes.kappa, ladder.ended_given, ladder.switch_due, ladder.ended_final,
+                self.horizon, self.dt, self.episodes.cost_num, self.episodes.cost_den, self.counters.waits)
             # The ladder's cohorts (native hover starts; g's numerator: paid a row, did not fail), its diagnostics
-            # and the failures' tails, by block: one launch, no host read. An episode is settled where it ends on the way
-            # to its first goal or where it reaches that goal and the next one is due (``ended_*`` is latched there); an
-            # episode the solver fault ends at that boundary is not.
-            ladder = self._ladder
-            settled = (ladder.ended_given == 0) & (ended | (ladder.switch_due & ~manager.dones))
-            # A time-out on the way to a later goal has not waited.
-            timed_out &= ~ladder.ended_final
+            # and the failures' tails, by block: one launch, no host read.
             self._ladder_counts(done=settled, block=blocks, source=ladder.ended_source, confirmed=ladder.ended_h,
                                 start=ladder.ended_h0, paid=ladder.ended_paid, paid_mask=ladder.ended_paid_mask,
                                 final=ladder.ended_final, ended_failed=ladder.ended_failed, failure=failed,
@@ -309,11 +316,6 @@ class BalancedFailureTail(ManagerTermBase):
                                 native_hover=LADDER_START_SOURCE_NATIVE_HOVER, cohort_slots=self.cohort_slots,
                                 first_paid=self.episodes.first_paid, cohorts=self.counters.cohorts,
                                 failures=self.counters.failures)
-        # Every environment's ending time-out adds its episode's cost rate to its own row (summed per block once per
-        # update; no host selection).
-        waits = ended & timed_out
-        rates = self.episodes.cost_num / self.episodes.cost_den.clamp_min(1e-9)
-        self.counters.waits += torch.stack((torch.where(waits, rates, 0.0), waits.float()), dim=1)
         self.schedule.steps += 1
         if self.schedule.steps % self.update_steps == 0:
             self._end_update()

@@ -50,6 +50,8 @@ RECURRENT_KIND = "fused_inputs_lstm_before_heads"
 TOKEN_RECURRENT_KIND = "entity_tokens_one_lstm_each_between_two_halves_of_the_layers_before_heads"
 CLOSED_GATE = 0.01
 CLOSED_GATE_LOGIT = math.log(CLOSED_GATE / (1.0 - CLOSED_GATE))
+# The tokens' memories without a gradient run in blocks of lanes that take this many times the width per token: 2,048 lanes of one step.
+MEMORY_BLOCK_WIDTHS = 20480
 
 
 def memories(model) -> list[nn.LSTM]:
@@ -277,11 +279,27 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         return None if packed else out.view(lanes, steps, *out.shape[1:]).transpose(0, 1), tuple(after)
 
     def _token_memories(self, rows: Tensor, start: Tensor, state) -> tuple[Tensor, Tensor, Tensor]:
-        """token_memory.TokenMemory of the normalized tokens ``rows`` (lanes x steps, tokens, width)."""
+        """token_memory.TokenMemory of the normalized tokens ``rows`` (lanes x steps, tokens, width). Without a gradient (acting,
+        a restore's replay) in blocks of lanes, of which TokenMemory holds (3 steps + 7) x width floats per token: at width 512
+        with 16 tokens 2.5 GB for 8,192 acting lanes at once."""
         w_ih, w_hh, b_ih, b_hh = (torch.stack([getattr(lstm, name) for lstm in self.lstm])
                                   for name in ("weight_ih_l0", "weight_hh_l0", "bias_ih_l0", "bias_hh_l0"))
-        return TokenMemory.apply(rows, torch.cat((w_ih, w_hh), -1), b_ih, b_hh, *state, start, CLOSED_GATE_LOGIT,
-                                 self.recurrent_closed_gate_coef * self.minibatch_share)
+        weight, (steps, lanes) = torch.cat((w_ih, w_hh), -1), start.shape
+        block = lanes if torch.is_grad_enabled() else max(MEMORY_BLOCK_WIDTHS // (3 * steps + 7), 1)
+
+        def run(rows, start):
+            return TokenMemory.apply(rows, weight, b_ih, b_hh, *state, start, CLOSED_GATE_LOGIT,
+                                     self.recurrent_closed_gate_coef * self.minibatch_share)
+
+        if lanes <= block:
+            return run(rows, start)
+        out = torch.empty_like(rows)
+        h, c = (rows.new_empty(rows.shape[1], lanes, rows.shape[2]) for _ in range(2))
+        for first in range(0, lanes, block):
+            lane = slice(first, first + block)
+            out[first * steps:(first + block) * steps], h[:, lane], c[:, lane] = run(
+                rows[first * steps:(first + block) * steps], start[:, lane].contiguous())
+        return out, h, c
 
     def _closed_gate_loss(self, lstm: nn.LSTM, out: Tensor, inputs: Tensor, h0: Tensor, masks: Tensor) -> Tensor:
         if not self.recurrent_closed_gate_coef or not out.requires_grad:

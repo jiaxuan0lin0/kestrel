@@ -56,7 +56,7 @@ def _recorder(lanes):
     # The reset around the recordings: no simulator, and no episode statistics of the task state the fakes lack.
     runtime.env.reset_buf, runtime.env.episode_length_buf = torch.ones(lanes, dtype=torch.bool), torch.ones(lanes)
     runtime._original_reset = lambda env_ids: None
-    runtime._count_episode_outcomes = runtime._record_episode_groups = lambda *args: None
+    runtime._count_endings = lambda ids: None
     return runtime, obs
 
 

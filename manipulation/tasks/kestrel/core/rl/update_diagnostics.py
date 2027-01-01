@@ -13,7 +13,7 @@ plain vs layernorm vs residual, core/rl/model/heads.py), logged with the losses:
 - ``lstm_gate_low/<role>_input`` / ``_forget`` / ``_output`` (12-20) and ``lstm_gate_high/...`` (12-25): per recurrent role
   the share of its LSTM's (all its LSTMs') input, forget and output gate elements below 0.05 (sigmoid(z) < 0.05, the definition of
   logs/analysis/bignet_plateau_20261220/scripts/lstm_probe.py) and above 0.95 over the valid steps of the update's first
-  sequence forward - the first minibatch of the first epoch (all its parts under agent.micro_batches), the rollout's own
+  sequence forward - the first minibatch of the first epoch (its first part under agent.micro_batches), the rollout's own
   parameters on the rollout's data. The logits
   z = W_ih x_t + W_hh h_{t-1} + b come from that forward's own LSTM input, starting memory and output sequence, one
   matrix product per gate after the forward;
@@ -70,8 +70,7 @@ class UpdateDiagnostics:
         self.lstms = {role: memories(models[role]) for role in ROLES if memories(models[role])}
         self._handles, self._gate_handles = [], {}
 
-    def begin(self, optimizer, returns: torch.Tensor, values: torch.Tensor, parts: int = 1) -> None:
-        """``parts``: the forward passes of a minibatch."""
+    def begin(self, optimizer, returns: torch.Tensor, values: torch.Tensor) -> None:
         returns, error = returns.detach().double(), (returns - values).detach().double()
         self.samples = returns.numel()
         self.moments = torch.stack((returns.sum(), returns.square().sum(), error.sum(), error.square().sum()))
@@ -82,8 +81,6 @@ class UpdateDiagnostics:
         self.cells_saturated = torch.zeros(len(self.lstms), dtype=torch.float64, device=self.device)
         self.gates_counted = torch.zeros(len(self.lstms), dtype=torch.float64, device=self.device)
         self.steps = 0
-        # Per LSTM the forward passes still to be counted.
-        self._gate_pending = {role: dict.fromkeys(lstms, parts) for role, lstms in self.lstms.items()}
         self._gate_masks, self._gate_handles = {}, {}
         modules = [module for role in ROLES for module in self.inputs[role]]
         self._handles = [module.register_forward_hook(self._activation_hook(index)) for index, module in enumerate(modules)]
@@ -95,7 +92,7 @@ class UpdateDiagnostics:
     def end(self) -> None:
         for handle in (*self._handles, *self._gate_handles.values()):
             handle.remove()
-        self._handles, self._gate_handles = [], {}
+        self._handles, self._gate_handles, self._gate_masks = [], {}, {}
 
     def _activation_hook(self, index: int):
         def hook(module, args, output):
@@ -106,8 +103,7 @@ class UpdateDiagnostics:
     def _masks_hook(self, role: str):
         """The role's sequence masks (steps, trajectories) of a PPO minibatch forward, for its LSTMs' gate count."""
         def hook(module, args, kwargs):
-            if any(self._gate_pending[role].values()):
-                self._gate_masks[role] = kwargs.get("masks", args[1] if len(args) > 1 else None)
+            self._gate_masks[role] = kwargs.get("masks", args[1] if len(args) > 1 else None)
         return hook
 
     def _gate_hook(self, role: str, index: int):
@@ -115,11 +111,9 @@ class UpdateDiagnostics:
         z = W_ih x_t + W_hh h_{t-1} + b with h_{t-1} the starting memory, then the LSTM's own outputs."""
         def hook(module, args, output):
             masks = self._gate_masks.get(role)
-            if masks is None or not self._gate_pending[role][module] or tuple(args[0].shape[:2]) != tuple(masks.shape):
+            if masks is None or tuple(args[0].shape[:2]) != tuple(masks.shape):
                 return
-            self._gate_pending[role][module] -= 1
-            if not self._gate_pending[role][module]:
-                self._gate_handles.pop(module).remove()              # the update's other sequences are not shown to it
+            self._gate_handles.pop(module).remove()                  # the update's other sequences are not shown to it
             hidden = module.hidden_size
             with torch.no_grad():
                 inputs, outputs = args[0].detach(), output[0].detach()

@@ -10,7 +10,6 @@ from isaaclab.managers import (
 )
 from isaaclab.managers.manager_base import ManagerTermBase
 from isaaclab.utils.configclass import configclass
-from isaaclab.utils.math import axis_angle_from_quat, subtract_frame_transforms
 from manipulation.tasks.kestrel.core.mdp.observations import (
     GOAL_PROGRESS_DIM,
     GRASP_POS_MAGNITUDE_REFERENCE_SCALE_M,
@@ -23,8 +22,9 @@ from manipulation.tasks.kestrel.core.mdp.observations import (
     FeedforwardCommandObservationCfg,
     PolicyBlockObservationCfg,
     encode_stage_progress,
-    hand_stage_progress_from_error,
 )
+from manipulation.tasks.kestrel.core.kernels.warp_math import reciprocal_f32
+from manipulation.tasks.kestrel.core.mdp.observation_kernels import launch
 from manipulation.tasks.kestrel.core.mdp.hand_object_geometry import (
     HandJointReadingObservationCfg,
     HandObjectGeometryObservationCfg,
@@ -45,9 +45,10 @@ from manipulation.tasks.kestrel.core.scene.physics_context import PhysicsContext
 from manipulation.tasks.kestrel.core.mdp.observations import true_policy_group
 from manipulation.tasks.kestrel.core.mdp.target_hand_geometry import TargetHandGeometryObservationCfg
 from ..guidance.contact_memory import CRITIC_COLUMNS
-from ..course.tolerances import COURSE_REFERENCE_POSITION_M, COURSE_REFERENCE_ROTATION_RAD
-from ..course.lift import CRITIC_COLUMNS as LIFT_CRITIC_COLUMNS
+from ..course.tolerances import COURSE_REFERENCE_POSITION_M, COURSE_REFERENCE_ROTATION_RAD, GOAL_UNIT_M
+from ..course.lift import CRITIC_COLUMNS as LIFT_CRITIC_COLUMNS, SLIP_SCALE_M
 from ..guidance.best_progress import CRITIC_COLUMNS as BEST_PROGRESS_COLUMNS, best_progress_of
+from . import observation_kernels as kernels
 from .fingertip_error import FingertipErrorObservationCfg
 from .object_goal import ObjectGoalObservationCfg
 
@@ -110,43 +111,15 @@ class ReferenceProgressObservation(GoalErrorMagnitudeObservation):
         course's constant reference errors (tolerances.COURSE_REFERENCE_*) and the task state's prelift latch."""
         tracker = self._tracker
         palm_pose, object_pose = self.poses(measured)
-        palm_position, palm_quaternion = subtract_frame_transforms(
-            object_pose[:, :3],
-            object_pose[:, 3:7],
-            palm_pose[:, :3],
-            palm_pose[:, 3:7],
-        )
-        pos_error, error_quaternion = subtract_frame_transforms(
-            palm_position,
-            palm_quaternion,
-            tracker.final_target_palm_position_object,
-            tracker.final_target_palm_quaternion_object,
-        )
-        distance = torch.linalg.vector_norm(pos_error, dim=-1, keepdim=True)
-        theta = torch.linalg.vector_norm(
-            axis_angle_from_quat(error_quaternion), dim=-1, keepdim=True
-        )
         bounds = tracker._course_tolerance_bounds
-        latched = tracker.lifecycle.prelift_latched.unsqueeze(-1)
-        return torch.cat(
-            (
-                reference_progress_from_error(
-                    distance,
-                    COURSE_REFERENCE_POSITION_M,
-                    bounds.final_position_m,
-                    self.MINIMUM_POSITION_SPAN_M,
-                    latched,
-                ),
-                reference_progress_from_error(
-                    theta,
-                    COURSE_REFERENCE_ROTATION_RAD,
-                    bounds.final_rotation_rad,
-                    self.MINIMUM_ROTATION_SPAN_RAD,
-                    latched,
-                ),
-            ),
-            dim=-1,
-        )
+        out = palm_pose.new_empty(len(palm_pose), self.feature_dim)
+        launch(self, kernels.reference_progress, len(out), (
+            object_pose, palm_pose, tracker.final_target_palm_position_object, tracker.final_target_palm_quaternion_object,
+            tracker.lifecycle.prelift_latched, COURSE_REFERENCE_POSITION_M,
+            reciprocal_f32(max(COURSE_REFERENCE_POSITION_M - bounds.final_position_m, self.MINIMUM_POSITION_SPAN_M)),
+            COURSE_REFERENCE_ROTATION_RAD,
+            reciprocal_f32(max(COURSE_REFERENCE_ROTATION_RAD - bounds.final_rotation_rad, self.MINIMUM_ROTATION_SPAN_RAD)), out))
+        return out
 
 
 class FinalBandNodeProgress(ManagerTermBase):
@@ -168,19 +141,12 @@ class FinalBandNodeProgress(ManagerTermBase):
         tracker = self._tracker
         tracker.sync_latest()
         tracker.refresh_target_cache()
-        way, angle = tracker.target_node_way_max_m, tracker.target_node_angle_max_rad
-        reference = tracker.final_band_nodes
-        live = reference.observe(way, angle)
-        bounds = tracker._course_tolerance_bounds
-        position, rotation = bounds.final_node_position_m, bounds.final_node_rotation_rad
-        columns = torch.stack((
-            hand_stage_progress_from_error(way, torch.full_like(way, position),
-                                           (reference.reset_way_m - position).clamp_min(0.0)),
-            hand_stage_progress_from_error(angle, torch.full_like(angle, rotation),
-                                           (reference.reset_angle_rad - rotation).clamp_min(0.0)),
-        ), dim=-1)
-        keep = live[:, None] & torch.isfinite(columns)
-        return torch.where(keep, columns, torch.zeros_like(columns))
+        way, reference, bounds = tracker.target_node_way_max_m, tracker.final_band_nodes, tracker._course_tolerance_bounds
+        out = way.new_empty(len(way), self.feature_dim)
+        launch(self, kernels.final_band_node_progress, len(out), (
+            way, tracker.target_node_angle_max_rad, bounds.final_node_position_m, bounds.final_node_rotation_rad,
+            reference.pending, reference.reset_way_m, reference.reset_angle_rad, out))
+        return out
 
 
 @configclass
@@ -357,45 +323,18 @@ class LadderContext(ManagerTermBase):
         self._tracker = get_task_state(env)
 
     def __call__(self, env):
-        from manipulation.tasks.kestrel.core.mdp.observations import stage_progress_from_error
-
         tracker = self._tracker
         tracker.sync_latest()
         ladder, table = tracker.ladder, tracker._ladder_table
-        K = ladder.K
-        # The target row t's progress limits, pad gate and widths (ladder.progress_tables).
-        t = (ladder.d + 1).clamp_max(K)
-        r = t - 1
-        dtype = tracker.target_position_error_m.dtype
-        limits = table.progress_limits[r].to(dtype)
-        widths = table.progress_width[r].to(dtype)
-
-        def progress(error, column):
-            return stage_progress_from_error(error, limits[:, column], widths[:, column])
-
-        def finite(value, ok):
-            return torch.where(ok & torch.isfinite(value), value, torch.zeros_like(value))
-
-        position, rotation = tracker.target_position_error_m, tracker.target_rotation_error_rad
-        way, angle = tracker.target_node_way_max_m, tracker.target_node_angle_max_rad
-        depth = tracker.target_effective_depth_m
-        # c_d's row: d's, on the lift rows the current lift row t (ladder.advance_reference).
-        counted = torch.where(ladder.d >= table.lift_row - 1, t, ladder.d.clamp_min(1))
-        hold = ladder.hold_steps * table.hold_multiple[counted - 1]
-        gate = table.progress_pad_gate[r]
-        palm = table.palm_gate[r]
-        depth_gate = table.depth_gate[r]
-        depth_progress = stage_progress_from_error(depth, table.depth_m[r].to(dtype), table.depth_width[r].to(dtype))
-        return torch.stack((
-            ladder.h.to(dtype) / K, ladder.d.to(dtype) / K, ladder.c_d.to(dtype) / hold.to(dtype),
-            finite(progress(position, 0), palm & torch.isfinite(position)),
-            finite(progress(rotation, 1), palm & torch.isfinite(rotation)), gate.to(dtype),
-            finite(progress(way, 2), gate & torch.isfinite(way)),
-            finite(progress(angle, 3), gate & torch.isfinite(angle)),
-            finite(depth_progress, depth_gate & torch.isfinite(depth)),
-            reach_closeness(depth).to(dtype),
-            clearance_column(tracker.object_clearance_m).to(dtype), ladder.h_max.to(dtype) / K,
-            (ladder.h >= table.reach_row).to(dtype), ladder.step_supported.to(dtype)), -1).to(torch.float32)
+        out = tracker.target_position_error_m.new_empty(len(tracker.target_position_error_m), self.feature_dim)
+        launch(self, kernels.ladder_context, len(out), (
+            ladder.h, ladder.d, ladder.c_d, ladder.h_max, ladder.step_supported, ladder.K, reciprocal_f32(ladder.K),
+            table.lift_row, table.reach_row, ladder.hold_steps, table.hold_multiple, table.progress_limits,
+            table.progress_width, table.progress_pad_gate, table.palm_gate, table.depth_gate, table.depth_m,
+            table.depth_width, tracker.target_position_error_m, tracker.target_rotation_error_rad,
+            tracker.target_node_way_max_m, tracker.target_node_angle_max_rad, tracker.target_effective_depth_m,
+            tracker.object_clearance_m, 1.0 / REACH_CLOSENESS_LENGTH_M, CLEARANCE_SCALE_M, 1.0 / CLEARANCE_SCALE_M, out))
+        return out
 
 
 FALL_CLAWBACK_CONTEXT_KEY = "fall_clawback_context"
@@ -463,8 +402,16 @@ class LiftContext(ManagerTermBase):
     def __call__(self, env):
         tracker = self._tracker
         tracker.sync_latest()
-        return tracker.lift.observation(tracker.object_goal_error, tracker.lift_slip_m(), tracker.ladder.lift_count(),
-                                        tracker.ladder.goals_to_come())
+        lift, ladder, errors = tracker.lift, tracker.ladder, tracker.goal_errors
+        out = lift.goal_start_error.new_empty(len(lift.goal_start_error), self.feature_dim)
+        later = ladder.goals - 1
+        launch(self, kernels.lift_context, len(out), (
+            tracker._asset.data.root_link_pose_w.torch, lift.goal_pose_w, errors.slot, errors.centroid_m,
+            tracker._robot.data.body_link_pose_w.torch[:, tracker._grasp_palm_body_id], lift.goal_start_error,
+            reciprocal_f32(GOAL_UNIT_M), lift.carried_share, lift.object_off_table, lift.active, lift.strict, lift.lifted,
+            lift.slip_reference, lift.slip_referenced, reciprocal_f32(SLIP_SCALE_M), ladder.h, ladder.c, ladder.layout.lift_row,
+            reciprocal_f32(lift.hold_intervals), ladder.goals_reached, later, reciprocal_f32(max(later, 1)), out))
+        return out
 
 
 @configclass

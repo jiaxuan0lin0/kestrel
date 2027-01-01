@@ -99,6 +99,7 @@ import torch
 
 from manipulation.tensor_rows import fill_rows, row_index
 
+from . import episode_log_kernels as kernels
 from .tolerances import GOAL_UNIT_M
 
 # Lift critic context columns (observations.LiftContext; all raw): the object's position error from its goal when the lift
@@ -425,11 +426,7 @@ class LiftEventLog:
     def add(self, ids: torch.Tensor, weight: torch.Tensor | None = None) -> None:
         """The ended episodes of ``ids``, before the lift's reset; ``weight`` (len(ids),) float64 1 for a counted
         episode, 0 for one the solver fault ended (None: all counted); no host synchronization."""
-        events = self.lift.events[ids]
-        dropped = events[:, 2:].sum(-1, keepdim=True) > 0
-        counted = torch.ones(ids.shape[0], dtype=torch.float64, device=events.device) if weight is None else weight
-        values = torch.cat((events.to(torch.float64), dropped.to(torch.float64), torch.ones_like(counted)[:, None]), -1)
-        self.sums += (values * counted[:, None]).sum(0)
+        kernels.add_episodes(self, kernels.lift_event_episodes, ids, weight, (self.lift.events, self.sums))
 
     def clear(self) -> None:
         self.sums.zero_()
@@ -455,29 +452,18 @@ class GoalLog:
 
     def __init__(self, lift: LiftState, ladder, progress) -> None:
         self.lift, self.ladder, self.progress = lift, ladder, progress
+        self._tilt_limits = torch.tensor([limit for _, limit in GOAL_TILT_CLASSES], device=lift.events.device)
         # Per tag the sum and the count.
         self.sums = torch.zeros(2, len(self.TAGS), dtype=torch.float64, device=lift.events.device)
 
     def add(self, ids: torch.Tensor, weight: torch.Tensor | None = None) -> None:
         """The ended episodes of ``ids``, before the lift's reset; ``weight`` (len(ids),) float64 1 for a counted
         episode, 0 for one the solver fault ended (None: all counted); no host synchronization."""
-        lift = self.lift
-        tilt, start = lift.episode_goal_tilt_rad[ids], lift.episode_start_distance[ids]
-        below = [torch.zeros_like(tilt, dtype=torch.bool), *(tilt <= limit for _, limit in GOAL_TILT_CLASSES)]
-        near = start <= START_DISTANCE_SPLIT_M
-        success = self.ladder.ended_final[ids].to(torch.float64)
-        position, turn = lift.goal_error[ids].to(torch.float64).unbind(-1)
-        # Of the lifts (B10 confirmed); a state the simulation lost has no errors.
-        reached = ((self.ladder.ended_h[ids] >= self.ladder.layout.final_hold_row) & torch.isfinite(position)
-                   & torch.isfinite(turn))
-        groups = torch.stack((*(upper & ~lower for lower, upper in zip(below, below[1:])), near, ~near, *(reached,) * 4),
-                             -1).to(torch.float64)
-        paid = self.progress.goal_paid[ids].to(torch.float64)
-        values = torch.stack((*(success,) * (len(GOAL_TILT_CLASSES) + 2), 100.0 * position, torch.rad2deg(turn),
-                              *paid.unbind(-1)), -1)
-        if weight is not None:
-            groups = groups * weight[:, None]
-        self.sums += torch.stack(((groups * torch.where(groups > 0, values, 0.0)).sum(0), groups.sum(0)))
+        lift, ladder = self.lift, self.ladder
+        kernels.add_episodes(self, kernels.goal_episodes, ids, weight, (
+            self._tilt_limits, START_DISTANCE_SPLIT_M, ladder.layout.final_hold_row, 180.0 / math.pi,
+            lift.episode_goal_tilt_rad, lift.episode_start_distance, lift.goal_error, ladder.ended_final, ladder.ended_h,
+            self.progress.goal_paid, self.sums))
 
     def clear(self) -> None:
         self.sums.zero_()

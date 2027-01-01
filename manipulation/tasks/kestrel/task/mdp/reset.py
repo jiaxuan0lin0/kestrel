@@ -19,6 +19,7 @@ from ...core.mdp.object_shape import policy_shape_table
 from ...core.mdp.reset import OBJECT_YAW_RANGE_RAD, LadderTargetSampling
 from ...core.task_state.tracker import get_task_state
 from ..course.goal_pose import GoalSampler
+from .episode_outcomes import EpisodeOutcomes
 from ..course.ladder import START_SOURCE_NATIVE_HOVER, START_SOURCE_NATIVE_NEAR, START_SOURCE_POOL
 
 if TYPE_CHECKING:
@@ -41,6 +42,8 @@ class KestrelReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrapReset)
     def _init_stage(self, cfg, env, targets, dtype):
         super()._init_stage(cfg, env, targets, dtype)
         self.continuation_pool = None
+        # Built at the first reset: the event manager is there before the termination manager.
+        self._episode_outcomes = None
         self.goals = GoalSampler(self.arm_kinematics.chain, self._fixed_base_joint_columns, self._object_catalog,
                                  policy_shape_table(env).centroid_m, env.scene.env_origins, self._table_surface_height_m)
 
@@ -57,6 +60,13 @@ class KestrelReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrapReset)
 
         cfg = env.cfg.actions.task_state
         return ladder_layout(cfg.ladder_layout, course_tolerance_bounds(cfg)).labels()
+
+    def _record_outcomes(self, env: ManagerBasedEnv, env_ids: torch.Tensor) -> None:
+        """The ending episodes to the SAPG block monitor, the start-kind monitor and the target sampler, in one launch
+        (episode_outcomes.py)."""
+        if self._episode_outcomes is None:
+            self._episode_outcomes = EpisodeOutcomes(env)
+        self._episode_outcomes.record(self, env, env_ids)
 
     def _monitor_counts(self, env_ids: torch.Tensor) -> torch.Tensor:
         """The SAPG per-block and start-kind monitors count native episodes only (plan B A15 (2)): a continuation-pool

@@ -45,6 +45,19 @@ def _matrix(pointer, rows, columns, stride):
 
 
 @triton.jit
+def _before_weight(g, weight, columns, SIZE: tl.constexpr, WIDTH: tl.constexpr, BLOCK: tl.constexpr):
+    """g (BLOCK, WIDTH) times ``weight`` (WIDTH, SIZE). At width 512 in two halves: the weight of the 128 read-outs alone takes
+    128 KB, more than the shared memory a program can have."""
+    if WIDTH == 512:
+        first, second = tl.split(tl.permute(tl.reshape(g, (BLOCK, 2, 256)), (0, 2, 1)))
+        half = tl.arange(0, 256)
+        product = tl.dot(first, _matrix(weight, half, columns, SIZE)) + tl.dot(second, _matrix(weight, half + 256, columns, SIZE))
+    else:
+        product = tl.dot(g, _matrix(weight, tl.arange(0, WIDTH), columns, SIZE))
+    return product
+
+
+@triton.jit
 def _forward_kernel(raw, read, place, p_raw, b_raw, n_raw, p_read, b_read, n_read, w_raw, w_read, w_place, shift, n_token, out,
                     offset, rows, segment, eps, KEYPOINTS: tl.constexpr, RAW: tl.constexpr, READ: tl.constexpr, WIDTH: tl.constexpr,
                     BLOCK: tl.constexpr):
@@ -122,7 +135,7 @@ def _backward_kernel(raw, read, place, p_raw, b_raw, n_raw, p_read, b_read, n_re
         d_q2 += tl.sum(g * z[:, None], axis=0)
         half = g.to(tl.bfloat16)
         tl.store(before + own[:, None] * WIDTH + columns[None, :], half, mask=live[:, None])
-        d_gamma, d_beta, g = _normalized_backward(tl.dot(half, _matrix(w_raw, columns, c_raw, RAW)), r, f1, g1, RAW)
+        d_gamma, d_beta, g = _normalized_backward(_before_weight(half, w_raw, c_raw, RAW, WIDTH, BLOCK), r, f1, g1, RAW)
         d_g1 += d_gamma
         d_s1 += d_beta
         d_b1 += tl.sum(g, axis=0)
@@ -130,7 +143,7 @@ def _backward_kernel(raw, read, place, p_raw, b_raw, n_raw, p_read, b_read, n_re
         d_raw += tl.dot(tl.trans(g_half), v1)
         tl.store(g_raw + own[:, None] * RAW + c_raw[None, :], tl.dot(g_half, _matrix(p_raw, c_raw, c_raw, RAW)).to(tl.bfloat16),
                  mask=live[:, None])
-        d_gamma, d_beta, g = _normalized_backward(tl.dot(half, _matrix(w_read, columns, c_read, READ)), d, f2, g2, READ)
+        d_gamma, d_beta, g = _normalized_backward(_before_weight(half, w_read, c_read, READ, WIDTH, BLOCK), d, f2, g2, READ)
         d_g2 += d_gamma
         d_s2 += d_beta
         d_b2 += tl.sum(g, axis=0)

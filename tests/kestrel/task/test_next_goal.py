@@ -165,8 +165,8 @@ def _check_exchanged(e, world, due, before):  # noqa: F811
         assert not value[due].any()
     # The critic's lift columns: the new errors, now and at the start; no count; the goals to come.
     context = LiftContext.__new__(LiftContext)
-    context._tracker = SimpleNamespace(sync_latest=lambda: None, lift=lift, ladder=state, object_goal_error=error,
-                                       lift_slip_m=lambda: torch.zeros(N, device=world.device))
+    context._tracker = SimpleNamespace(sync_latest=lambda: None, lift=lift, ladder=state, goal_errors=t.goal_errors,
+                                       _asset=t._asset, _robot=t._robot, _grasp_palm_body_id=t._grasp_palm_body_id)
     columns = dict(zip(CRITIC_COLUMNS, context(None)[due].unbind(-1)))
     for start, now, value in (("goal_position_at_start_over_unit", "goal_position_over_unit", error[due, 0] / 0.20),
                               ("goal_rotation_at_start", "goal_rotation", error[due, 1])):

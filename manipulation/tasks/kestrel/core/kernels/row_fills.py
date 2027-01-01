@@ -84,6 +84,10 @@ class RowFills:
         self._count = 0
         self._rest: tuple[int, ...] = ()
 
+    def __deepcopy__(self, memo) -> "RowFills":
+        """A copy of its owner fills its own buffers."""
+        return RowFills(self.device)
+
     def _plan(self, entries) -> None:
         fused, rest = [], []
         for index, (buffer, value) in enumerate(entries):
@@ -122,4 +126,12 @@ class RowFills:
             self._launch((ids.shape[0], self._count), (ids, *self._table))
 
 
-__all__ = ["RowFills"]
+def row_fills(owner, device) -> RowFills:
+    """The ``RowFills`` of ``owner``'s reset, built at its first one."""
+    fills = owner.__dict__.get("_fixed_row_fills")
+    if fills is None:
+        fills = owner._fixed_row_fills = RowFills(device)
+    return fills
+
+
+__all__ = ["RowFills", "row_fills"]

@@ -118,9 +118,13 @@ HAND_FEEDFORWARD_INCREMENT_KIND = "mit_policy_feedforward_torque_increment"
 FEEDFORWARD_ENTROPY_CONTRACT = "plain_latent_gaussian_entropy_of_the_clipped_latents_sqrt_ball_entropy_of_a_floating_palm"
 
 
-def hand_feedforward_contract(state) -> dict | None:
+def hand_feedforward_contract(task_env) -> dict | None:
+    """The hand's feed-forward torque; None for a hand whose action is its joint targets only."""
     from ..mdp.observations import FEEDFORWARD_COMMAND_KEY
 
+    hand = task_env.action_manager.get_term("hand")
+    if hand.action_dim == hand.controller.num_joints:
+        return None
     return {"kind": HAND_FEEDFORWARD_INCREMENT_KIND, "fraction": 1.0, "action_dims": 22, "mode": "increment",
             "latent_gain": 1.0,
             "increment": "explicit_actuator_stiffness_x_joint_target_increment",
@@ -135,7 +139,6 @@ def hand_feedforward_contract(state) -> dict | None:
 def apply_hand_feedforward_observation_groups(train_cfg: dict, state) -> None:
     from ..mdp.observations import FEEDFORWARD_COMMAND_KEY
 
-    hand_feedforward_contract(state)
     groups = train_cfg.get("obs_groups")
     if not isinstance(groups, dict):
         raise ValueError("Hand feed-forward torques need explicit actor/critic observation groups")
@@ -354,6 +357,9 @@ def hand_control_cost_entries(state, rewards) -> dict:
 
 
 def validate_action_configuration(train_cfg: dict, env=None) -> None:
+    from rsl_rl.utils import resolve_callable
+
+    from ..rl.model.action_distribution import SqrtGaussianDistribution
 
     actor_cfg = train_cfg.get("actor")
     distribution_cfg = (
@@ -361,10 +367,10 @@ def validate_action_configuration(train_cfg: dict, env=None) -> None:
     )
     distribution_class = distribution_cfg.get("class_name") if isinstance(distribution_cfg, dict) else None
     # The D2 distribution only with the D2 actor (its stored action needs the actor's env_actions conversion).
-    d2 = distribution_class == D2_ACTION_DISTRIBUTION_CLASS and actor_cfg.get("class_name") == D2_ACTOR_CLASS
     if (
         not isinstance(distribution_cfg, dict)
-        or (distribution_class != ACTION_DISTRIBUTION_CLASS and not d2)
+        or not issubclass(resolve_callable(distribution_class), SqrtGaussianDistribution)
+        or (distribution_class == D2_ACTION_DISTRIBUTION_CLASS and actor_cfg.get("class_name") != D2_ACTOR_CLASS)
         or "clip_actions" not in train_cfg
         or train_cfg["clip_actions"] is not None
         or getattr(env, "clip_actions", None) is not None
@@ -642,7 +648,7 @@ def shared_contract(runner) -> Built:
                  if name in ("init_std", "net_init_std")}},
              "hand_actuation": {"stops": hand_stops_contract(
                                     state, coupled_side_soft_limits=env.cfg.actions.hand.coupled_side_soft_limits),
-                                "feedforward": hand_feedforward_contract(state),
+                                "feedforward": hand_feedforward_contract(env),
                                 "feedforward_scales": hand_feedforward_scales_contract(env)},
              "base_actuation": arm_actuation_contract(env.cfg),
              "sensor_model": sensor_model_contract(env.cfg.actions.sensors, env.physics_dt),
@@ -760,9 +766,13 @@ def playback_catalog_diff(saved: Mapping, live: Mapping) -> tuple[list[str], lis
     return tables, objects
 
 
+# How many rows the entity layers compute at once: no result depends on it, a checkpoint loads with any value.
+COMPUTE_ONLY_PATHS = tuple(f"shared.model_inputs.{role}.head.0.entity_tokens.chunk_rows" for role in ("actor", "critic"))
+
+
 def contract_diff(saved: dict, live: dict, sources: Mapping[str, str], *, skip: Iterable[str] = ()) -> list[str]:
     missing = object()
-    skipped = tuple(skip)
+    skipped = (*COMPUTE_ONLY_PATHS, *skip)
     result = []
 
     def visit(a, b, path):
@@ -773,6 +783,11 @@ def contract_diff(saved: dict, live: dict, sources: Mapping[str, str], *, skip: 
                 visit(a.get(key, missing), b.get(key, missing), f"{path}.{key}" if path else key)
             return
         if a is not missing and b is not missing and a == b:
+            return
+        if (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b) > 0
+                and all(isinstance(item, dict) for item in (*a, *b))):
+            for index, (left, right) in enumerate(zip(a, b)):
+                visit(left, right, f"{path}.{index}")
             return
         label = path if path.startswith("contract.") else "contract." + path
         hint = max((key for key in sources if path == key or path.startswith(key + ".")), key=len, default=None)

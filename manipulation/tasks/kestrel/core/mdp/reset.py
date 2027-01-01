@@ -54,6 +54,7 @@ from manipulation.tasks.kestrel.core.targets.target_sampling import (
     LADDER_START_SOURCE_NATIVE_NEAR,
     LadderTargetSampler,
 )
+from manipulation.tasks.kestrel.core.mdp.start_draw_kernels import search_rows
 from manipulation.tensor_checks import require
 from manipulation.tasks.kestrel.core.newton.solver_health import faulted
 from manipulation.tasks.kestrel.core.task_state.tracker import (
@@ -594,6 +595,9 @@ class ResetScene(ManagerTermBase):
         never drawn from an interval with weight; the index stays clamped into the interval. No dense mask, no
         (count x T) temporary, no host synchronization."""
         offsets, rows = index
+        if cdf.is_cuda:
+            # The steps below in one launch.
+            return search_rows(offsets, rows, cdf, groups, uniform)
         low, high = offsets[groups], offsets[groups + 1]
         base = torch.where(low > 0, cdf[(low - 1).clamp_min(0)], torch.zeros_like(cdf[low]))
         end = cdf[high - 1]

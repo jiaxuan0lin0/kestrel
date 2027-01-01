@@ -154,6 +154,7 @@ from manipulation.h22_hand import H22_JOINT_NAMES
 from ...core.kernels.warp_math import f32, reciprocal_f32
 from ...core.mdp.reference_contact_warp import target_slot
 from ...core.task_state.tracker import get_task_state, reference_finger_table
+from ..course import episode_log_kernels as kernels
 from .contact_memory import BACKGROUND
 from .reference_depth import APPROACH_CONE_RAD, live_depth, live_depth_reference
 from .seated_exposure import FINGERS, exposure_contract, seated_exposure, seated_exposure_reference
@@ -1807,11 +1808,8 @@ class ResetSlackLog:
         """The ended episodes of ``ids``, before their reset; ``weight`` (len(ids),) float64 1 for a counted episode, 0
         for one the solver fault ended (None: all counted)."""
         ledger = self.ledger
-        values = torch.cat((ledger.reset_slack[ids].index_select(1, self._columns),
-                            ledger.reset_repaid[ids].index_select(1, self._columns)), -1).to(torch.float64)
-        counted = values.new_ones(values.shape[0]) if weight is None else weight
-        self.sums += (values * counted[:, None]).sum(0)
-        self.count += counted.sum()
+        kernels.add_episodes(self, kernels.reset_slack_episodes, ids, weight, (
+            self._columns, ledger.reset_slack, ledger.reset_repaid, self.sums, self.count))
 
     def clear(self) -> None:
         self.sums.zero_()

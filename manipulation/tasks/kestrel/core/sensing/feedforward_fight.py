@@ -6,6 +6,8 @@ import torch
 
 from manipulation.tasks.kestrel.core.rl.episode_metrics import EpisodePair
 from manipulation.tensor_rows import fill_rows, row_index
+from manipulation.tasks.kestrel.core.kernels.launch import KernelLaunch
+from manipulation.tasks.kestrel.core.sensing.feedforward_fight_kernel import feedforward_fight
 from manipulation.tasks.kestrel.core.sensing.pose_metrics import (
     pseudo_huber_cost,
 )
@@ -75,6 +77,7 @@ class HandFeedforwardFightMeter:
         self.outside_steps = torch.zeros_like(self.cost_s)
         self.overlap_sum = torch.zeros_like(self.cost_s)
         self.feedforward_sum = torch.zeros_like(self.cost_s)
+        self._launch = None         # built at the first step
 
     def sample(self, step: int, joint_pos: torch.Tensor, joint_target: torch.Tensor, feedforward: torch.Tensor,
                lower: torch.Tensor, upper: torch.Tensor, stiffness: torch.Tensor, unit_rad: torch.Tensor,
@@ -84,6 +87,15 @@ class HandFeedforwardFightMeter:
         if self.last_step is not None and step <= self.last_step:
             return
         self.last_step = step
+        if joint_pos.is_cuda and not self.outside:
+            # The steps below in one launch.
+            if self._launch is None:
+                self._launch = KernelLaunch(feedforward_fight, joint_pos.device)
+            self._launch(len(joint_pos), (
+                joint_pos, joint_target, feedforward, lower, upper, stiffness, unit_rad.expand_as(joint_pos), effort_limit,
+                postlift, self.control_dt, self.step_cost, self.cost_s, self.raw_cost_s, self.time_s, self.fight_steps,
+                self.beyond_effort_steps, self.outside_steps, self.overlap_sum, self.feedforward_sum))
+            return
         unit = stiffness * unit_rad
         nearest = torch.minimum(torch.maximum(joint_pos, lower), upper)
         w = fight_overlap(stiffness * (joint_target - nearest), feedforward) / unit

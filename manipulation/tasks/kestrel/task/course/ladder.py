@@ -123,7 +123,19 @@ from dataclasses import dataclass
 import torch
 
 from manipulation.tasks.kestrel.core.targets.target_sampling import LADDER_START_SOURCE_NATIVE_HOVER
+from manipulation.tasks.kestrel.core.kernels.row_fills import row_fills
 from manipulation.tensor_rows import fill_rows, row_index
+
+from . import episode_log_kernels as kernels
+
+# The buffers an episode start fills (LadderState.start), by value.
+_START_FILLS = (
+    (("a0_run", "step_fresh_paid", "step_h_delta", "c", "c_d", "paid_mask", "paid_count", "contact_run", "contact_run_max",
+      "hold_best", "lift_streak", "goals_reached"), 0),
+    (("loaded_seen", "geometry_ready", "interval_loaded_any", "first_paid_finger", "first_paid_s2", "switch_due"), False),
+    (("reach_step",), -1), (("interval_max",), float("-inf")),
+    (("interval_clear", "interval_loaded", "interval_supported", "interval_contact", "interval_pads", "interval_above"),
+     True))
 
 # The level grid of the old course (the regime level LadderRow.level is on it): the final stage 11 at FINAL_STAGE_TICK /
 # TICKS_PER_LEVEL, 12 at FINAL_STRICT_TICK / TICKS_PER_LEVEL. Only course/tolerances.final_stage_mask (the lift and
@@ -1493,23 +1505,7 @@ class LadderState:
             fill_rows(self.start_source, ids, int(source))
         native = self.start_source[ids] != START_SOURCE_POOL
         self.contact_window[ids] = native
-        fill_rows(self.a0_run, ids, 0)
-        fill_rows(self.step_fresh_paid, ids, 0)
-        fill_rows(self.step_h_delta, ids, 0)
-        for name in ("c", "c_d", "paid_mask", "paid_count", "contact_run", "contact_run_max", "hold_best", "lift_streak",
-                     "goals_reached"):
-            fill_rows(getattr(self, name), ids, 0)
-        for name in ("loaded_seen", "geometry_ready", "interval_loaded_any", "first_paid_finger", "first_paid_s2",
-                     "switch_due"):
-            fill_rows(getattr(self, name), ids, False)
-        fill_rows(self.reach_step, ids, -1)
-        fill_rows(self.interval_max, ids, -torch.inf)
-        fill_rows(self.interval_clear, ids, True)
-        fill_rows(self.interval_loaded, ids, True)
-        fill_rows(self.interval_supported, ids, True)
-        fill_rows(self.interval_contact, ids, True)
-        fill_rows(self.interval_pads, ids, True)
-        fill_rows(self.interval_above, ids, True)
+        row_fills(self, self.h.device)(ids, [*((getattr(self, name), value) for names, value in _START_FILLS for name in names)])
 
     def accumulate(self, errors: torch.Tensor, valid: torch.Tensor, overload: torch.Tensor, loaded: torch.Tensor,
                    contact: torch.Tensor, supported: torch.Tensor, pads: torch.Tensor, above: torch.Tensor) -> None:
@@ -1732,6 +1728,8 @@ class LadderEpisodeLog:
         self._episodes = tags.index("Ladder/final_success_rate")
         self.sums = torch.zeros(len(tags), dtype=torch.float64, device=device)
         self.counts = torch.zeros_like(self.sums)
+        # The calls of ``add`` and, on the device, the last one that held a counted episode.
+        self._calls, self._last_call = 0, torch.zeros(1, dtype=torch.int32, device=device)
         for k in layout.hold_rows:
             tags += [f"LadderHold/row_{labels[k - 1]}/{name}" for name in self.HOLD_TAGS]
         tags += [f"LadderHold/paid_{n}_rows_share" for n in range(1, layout.K + 1)]
@@ -1746,60 +1744,13 @@ class LadderEpisodeLog:
         counted episode, 0 for one the solver fault ended (None: all counted) - it weights every sum and count, and a
         call without a counted episode adds nothing; no host synchronization."""
         state = self.state
-        K = state.K
-        h, h0 = state.ended_h[ids], state.ended_h0[ids]
-        episodes = (torch.ones(len(h), dtype=torch.float64, device=h.device) if weight is None
-                    else weight.to(device=h.device, dtype=torch.float64))
-        w = episodes[:, None]
-        paid_mask, paid = state.ended_paid_mask[ids], state.ended_paid[ids].to(torch.float64) * episodes
-        final = state.ended_final[ids].to(torch.float64) * episodes
-        source = state.ended_source[ids]
-        rows = torch.arange(1, K + 1, dtype=h.dtype, device=h.device)
-        reached = (h[:, None] >= rows[None]).to(torch.float64) * w
-        earned = (((paid_mask[:, None] >> (rows[None] - 1)) & 1) > 0)
-        time_s = torch.where(earned, state.ended_reach_step[ids].to(torch.float64) * self.step_dt, 0.0) * w
-        earned_count = (earned.to(torch.float64) * w).sum(0)
-        total = episodes.sum()
-        per_row = torch.stack((reached.sum(0), earned_count, time_s.sum(0)), -1).flatten()
-        row_counts = torch.stack((total.expand(K), total.expand(K), earned_count), -1).flatten()
-        zero = (h == 0).to(torch.float64) * episodes
-        means = torch.stack(((h0.to(torch.float64) * episodes).sum(), (h.to(torch.float64) * episodes).sum(),
-                             paid.sum(), final.sum(), zero.sum()))
-        kinds = torch.arange(len(START_SOURCE_NAMES), dtype=source.dtype, device=source.device)
-        of_source = (source[:, None] == kinds[None]).to(torch.float64) * w
-        per_source = torch.stack((of_source.sum(0), (of_source * h.to(torch.float64)[:, None]).sum(0),
-                                  (of_source * paid[:, None]).sum(0), (of_source * final[:, None]).sum(0)),
-                                 -1).flatten()
-        source_counts = torch.stack((total.expand(len(kinds)), of_source.sum(0), of_source.sum(0), of_source.sum(0)),
-                                    -1).flatten()
-        milestones = ((h[:, None] >= self._milestone_rows[None]).to(torch.float64) * w).sum(0)
-        row0 = (h >= 1).to(torch.float64)
-        seen = state.ended_loaded_seen[ids].to(torch.float64)
-        longest = state.ended_contact_run_max[ids].to(torch.float64) * self.step_dt
-        ready = (state.ended_geometry_ready[ids] & (h == 0)).to(torch.float64)
-        timeout = (state.ended_timeout[ids] & ~state.ended_failed[ids]).to(torch.float64)
-        failed = state.ended_failed[ids].to(torch.float64)
-        values = torch.stack((episodes, seen, longest, row0, ready, timeout, failed, final * row0), -1)
-        funnel = (of_source[:, :, None] * values[:, None, :]).sum(0)
-        counts = of_source.sum(0)[:, None].expand(-1, len(self.FUNNEL_TAGS)).clone()
-        counts[:, 0] = (total > 0).to(torch.float64)
-        counts[:, -1] = (of_source * row0[:, None]).sum(0)
-        # The diagnostics (b1, b3): per source [sum, count] of each share.
-        finger = state.ended_first_paid_finger[ids]
-        coupled_timeout = (state.ended_timeout[ids] & ~state.ended_failed[ids]
-                           & self._coupled[(h + 1).clamp_max(K) - 1])
-        last = state.ended_last_s2[ids]
-        shares = torch.stack((finger, finger & state.ended_first_paid_s2[ids], coupled_timeout,
-                              coupled_timeout & last & ~state.ended_last_s2_full[ids], coupled_timeout & ~last),
-                             -1).to(torch.float64)
-        bases = torch.stack((episodes, finger.to(torch.float64), episodes, coupled_timeout.to(torch.float64),
-                             coupled_timeout.to(torch.float64)), -1)
-        diagnostic = (of_source[:, :, None] * shares[:, None, :]).sum(0)
-        diagnostic_counts = (of_source[:, :, None] * bases[:, None, :]).sum(0)
-        finals = torch.stack((final.sum(), (state.ended_final_contiguous[ids].to(torch.float64) * episodes).sum()))
-        self.sums += torch.cat((per_row, means, per_source, milestones, funnel.flatten(), diagnostic.flatten(), finals))
-        self.counts += torch.cat((row_counts, total.expand(len(means)), source_counts, total.expand(len(milestones)),
-                                  counts.flatten(), diagnostic_counts.flatten(), total.expand(len(finals))))
+        self._calls += 1
+        kernels.add_episodes(self, kernels.ladder_episodes, ids, weight, (
+            self._calls, len(START_SOURCE_NAMES), self.step_dt, self._milestone_rows, self._coupled, state.ended_h,
+            state.ended_h0, state.ended_paid_mask, state.ended_paid, state.ended_final, state.ended_final_contiguous,
+            state.ended_source, state.ended_reach_step, state.ended_loaded_seen, state.ended_contact_run_max,
+            state.ended_geometry_ready, state.ended_timeout, state.ended_failed, state.ended_first_paid_finger,
+            state.ended_first_paid_s2, state.ended_last_s2, state.ended_last_s2_full, self._last_call, self.sums, self.counts))
 
     def clear(self) -> None:
         """Drop the accumulated episodes and attempts (a logger update that writes nothing: core/rl/task_logger.py)."""

@@ -155,7 +155,8 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     # The layers and the width of the Transformer over the entity tokens - the five fingers, the palm, the arm, the object's pose
     # and shape, the target grasp and the object's goal - that takes the place of the hand-object attention's readout in both
     # roles (core/rl/model/entity_tokens.py); 0 layers: none. ``entity_token_compile``: on CUDA the layers run compiled
-    # (torch.compile). ``entity_token_memory``: "one" LSTM of recurrent_hidden_size behind the tokens, or "each" token an LSTM of
+    # (torch.compile), in blocks of ``entity_token_chunk_rows`` rows that a smaller part of a minibatch is filled up to: the
+    # rows of a part (environments x steps / minibatches / micro_batches) if they are fewer. ``entity_token_memory``: "one" LSTM of recurrent_hidden_size behind the tokens, or "each" token an LSTM of
     # its own width behind the first ``entity_token_layers_before`` layers (0: half of them), with tokens of the critic's
     # privileged inputs too; then ``entity_memory_fusion``: in both networks a gated MLP joins every token with its memory
     # (entity_tokens.MemoryFusion).
@@ -165,6 +166,7 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     entity_token_layers_before: int = 0
     entity_token_width: int = 256
     entity_token_compile: bool = True
+    entity_token_chunk_rows: int = 8192
     entity_token_memory: str = "one"
     entity_memory_fusion: bool = False
     entity_surface_tokens: bool = False

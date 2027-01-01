@@ -14,7 +14,8 @@ from __future__ import annotations
 import torch
 import warp as wp
 
-from manipulation.tasks.kestrel.core.kernels.launch import CachedLaunch
+from manipulation.tasks.kestrel.core.kernels.launch import CachedLaunch, KernelLaunch
+from manipulation.tasks.kestrel.core.kernels.warp_math import torch_clamp_min_t
 
 wp.init()
 
@@ -156,5 +157,45 @@ class LadderTailCounts:
                   inputs=[wp.from_torch(arg) if isinstance(arg, torch.Tensor) else arg for arg in args], device="cpu")
 
 
+@wp.kernel
+def _settle_step(
+    failed: wp.array(dtype=wp.bool), timed_out: wp.array(dtype=wp.bool), done: wp.array(dtype=wp.bool),
+    faulted: wp.array(dtype=wp.bool), step_cost: wp.array(dtype=float), elapsed: wp.array(dtype=wp.int64),
+    discount_powers: wp.array(dtype=float), unit_tail: wp.array(dtype=float), kappa: wp.array(dtype=float),
+    ended_given: wp.array(dtype=wp.int64), switch_due: wp.array(dtype=wp.bool), ended_final: wp.array(dtype=wp.bool),
+    horizon: wp.int64, dt: float, cost_num: wp.array(dtype=float), cost_den: wp.array(dtype=float),
+    waits: wp.array2d(dtype=float), settled: wp.array(dtype=wp.bool), tail: wp.array(dtype=float),
+):
+    n = wp.tid()
+    zero = wp.int64(0)
+    weight = discount_powers[int(wp.clamp(elapsed[n] - wp.int64(1), zero, horizon))]
+    cost_num[n] = cost_num[n] + weight * step_cost[n]
+    cost_den[n] = cost_den[n] + weight * dt
+    ended = done[n] and not faulted[n]
+    tail[n] = 0.0
+    if failed[n]:
+        tail[n] = kappa[n] * unit_tail[int(wp.clamp(horizon - elapsed[n], zero, horizon))]
+    settled[n] = ended_given[n] == zero and (ended or (switch_due[n] and not done[n]))
+    # A time-out on the way to a later goal has not waited.
+    if ended and timed_out[n] and not ended_final[n]:
+        waits[n, 0] = waits[n, 0] + cost_num[n] / torch_clamp_min_t(cost_den[n], 1.0e-9)
+        waits[n, 1] = waits[n, 1] + 1.0
+
+
+class SettleStep:
+    """The balanced failure term's step with the ladder (balanced_failure.py): the discounted cost rate of the step that
+    just happened, the episodes settled at it, the failures' tails and the time-outs' cost rates, one launch."""
+
+    def __init__(self, num_envs: int, device) -> None:
+        self._launch = KernelLaunch(_settle_step, device)
+        self._settled = torch.zeros(num_envs, dtype=torch.bool, device=device)
+        self._tail = torch.zeros(num_envs, device=device)
+
+    def __call__(self, *arguments) -> tuple[torch.Tensor, torch.Tensor]:
+        """``arguments``: _settle_step's inputs. Returns (settled, tail), valid until the next step."""
+        self._launch(len(self._tail), (*arguments, self._settled, self._tail))
+        return self._settled, self._tail
+
+
 __all__ = ["EARNED", "EARNED_FAILED", "FAILURE_TIME_EDGES_S", "FINAL", "FINAL_HOLD", "LadderTailCounts", "NUMERATOR",
-           "STARTS", "TailColumns"]
+           "STARTS", "SettleStep", "TailColumns"]

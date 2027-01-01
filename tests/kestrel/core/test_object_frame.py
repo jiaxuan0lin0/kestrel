@@ -81,7 +81,8 @@ def _inputs(world, **draws):
     return {"palm": term(observations.ObjectPoseInPalmObservation)(world.env).clone(),
             "base": term(observations.ObjectPoseInBaseObservation)(world.env).clone(),
             "target": term(observations.TargetConditionObservation, _tracker=tracker, _hand_joint_limits=limits,
-                           _final_target_position_scale_m=SCALE_M)(world.env)[:, 1:10].clone(),
+                           _final_target_position_scale_m=SCALE_M,
+                           _finite=torch.ones(1, dtype=torch.bool, device=world.object.device))(world.env)[:, 1:10].clone(),
             "shape": shape(world.env).clone()}
 
 

@@ -5,7 +5,7 @@ import torch
 from manipulation.tasks.kestrel.core.rl.model.entity_tokens import EntityLayer
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton programs run on CUDA")
-WIDTH, HEAD = 256, 32
+HEAD = 32
 
 
 def _results(layer, own, others, gradient, dtype):
@@ -16,16 +16,16 @@ def _results(layer, own, others, gradient, dtype):
     return [out, *torch.autograd.grad(out, inputs, gradient.to(out.dtype))]
 
 
-@pytest.mark.parametrize("tokens, surface", [(11, 36), (16, 36), (16, 0), (3, 13)])
-def test_the_program_is_the_attention_in_torch_operations(tokens, surface):
+@pytest.mark.parametrize("tokens, surface, width", [(11, 36, 256), (16, 36, 256), (16, 0, 256), (3, 13, 256), (11, 36, 512), (16, 36, 512)])
+def test_the_program_is_the_attention_in_torch_operations(tokens, surface, width):
     torch.manual_seed(tokens + surface)
-    layer = EntityLayer(WIDTH, HEAD, 0.1, surface > 0).cuda()
+    layer = EntityLayer(width, HEAD, 0.1, surface > 0).cuda()
     with torch.no_grad():
         layer.query_norm.weight.uniform_(0.5, 2.5), layer.key_norm.weight.uniform_(0.5, 2.5)          # off the initialization
     rows = 300
-    own = (1.3 * torch.randn(rows, tokens, 3 * WIDTH, device="cuda")).bfloat16()
-    others = (1.2 * torch.randn(rows, surface, 2 * WIDTH, device="cuda")).bfloat16() if surface else None
-    gradient = torch.randn(rows, tokens, WIDTH, device="cuda").bfloat16()
+    own = (1.3 * torch.randn(rows, tokens, 3 * width, device="cuda")).bfloat16()
+    others = (1.2 * torch.randn(rows, surface, 2 * width, device="cuda")).bfloat16() if surface else None
+    gradient = torch.randn(rows, tokens, width, device="cuda").bfloat16()
     program = _results(layer, own, others, gradient, torch.bfloat16)
     exact = _results(layer, own, others, gradient, torch.float32)
     errors = [float((a.float() - b).norm() / b.norm()) for a, b in zip(program, exact, strict=True)]

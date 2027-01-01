@@ -98,6 +98,7 @@ from .reset import ResetStart
 from .settled_poses import settled_pose_bank_path
 from .settled_wrap import WRAP_START_SHARE
 from .start_bins import native_start_bins, start_bin_spec
+from .start_draw_kernels import choose_start
 
 ARM_HOME_NOISE_RAD: tuple[float, ...] = (0.10,) * 6 + (0.30,)
 # The hover start's palm pose (module docstring; user 11-25): the palm position's region in the environment frame
@@ -305,27 +306,21 @@ class ArmStartLog:
     """Per-update reset outcomes on the device over the near draws: (draws, jittered placement used, cell centre used,
     hover fallback, cell centre without a solution, a solved jittered / centre solution breaking the posture rule), then
     over the hover starts (resets, a drawn palm pose solved), then over the start draws (resets, the environment's
-    object changed: the object swap)."""
+    object changed: the object swap). choose_start (start_draw_kernels.py) counts the near draws into ``totals``."""
 
     def __init__(self, device) -> None:
-        self._totals = torch.zeros(11, dtype=torch.float64, device=device)
-
-    def add(self, near: torch.Tensor, use_jittered: torch.Tensor, use_centre: torch.Tensor, centre_solved: torch.Tensor,
-            jittered_posture_fail: torch.Tensor, centre_posture_fail: torch.Tensor) -> None:
-        self._totals[:7] += torch.stack((near, near & use_jittered, near & use_centre, near & ~use_jittered & ~use_centre,
-                                         near & ~centre_solved, near & jittered_posture_fail,
-                                         near & centre_posture_fail)).sum(-1)
+        self.totals = torch.zeros(11, dtype=torch.float64, device=device)
 
     def add_hover(self, solved: torch.Tensor, counted: torch.Tensor) -> None:
-        self._totals[7:9] += torch.stack((counted, counted & solved)).sum(-1)
+        self.totals[7:9] += torch.stack((counted, counted & solved)).sum(-1)
 
     def add_swaps(self, changed: torch.Tensor) -> None:
-        self._totals[9:] += torch.stack((torch.ones_like(changed), changed)).sum(-1)
+        self.totals[9:] += torch.stack((torch.ones_like(changed), changed)).sum(-1)
 
     def drain(self) -> dict[str, list[float]]:
         (resets, jittered, centre, hover, centre_fail, jittered_posture, centre_posture, hover_resets,
-         solved, drawn, swapped) = self._totals.cpu().tolist()
-        self._totals.zero_()
+         solved, drawn, swapped) = self.totals.cpu().tolist()
+        self.totals.zero_()
         return {"Reset/arm_start_jittered_rate": [jittered, resets], "Reset/arm_start_centre_rate": [centre, resets],
                 "Reset/arm_start_hover_fallback_rate": [hover, resets],
                 "Reset/arm_cell_centre_fail_rate": [centre_fail, resets],
@@ -674,33 +669,6 @@ class ArmMountedResetMixin:
                                           torch.cat((position[n], centre_position)) - base.repeat(2, 1),
                                           torch.cat((quaternion[n], centre_quaternion)), objects.repeat(2),
                                           torch.cat((palm_j, palm_c)), torch.cat((palm_q_j, palm_q_c))) == 0
-        # The near start: the jittered placement where it solves and keeps the rule (a pinned zero jitter: the centre's
-        # own solution), else the cell centre where it does; neither - the hover cell.
-        zero_jitter = (jitter[n] == 0.0).all(-1)
-        use_jittered = ~zero_jitter & jittered.ok & posture[n]
-        use_centre = ~use_jittered & centre.ok & posture[count:]
-        self.arm_start_log.add(near, use_jittered, use_centre, centre.ok, ~zero_jitter & jittered.ok & ~posture[n],
-                               centre.ok & ~posture[count:])
-        started = near & (use_jittered | use_centre)
-        pick = lambda near_value, hover_value: torch.where(  # noqa: E731
-            started.view(-1, *([1] * (near_value.dim() - 1))), near_value, hover_value)
-        near_position = torch.where(use_jittered[:, None], position[n], centre_position)
-        near_quaternion = torch.where(use_jittered[:, None], quaternion[n], centre_quaternion)
-        origin = env.scene.env_origins[env_ids]
-        object_root_pose[:, :3] = pick(near_position, position[h]).to(dtype) + origin
-        object_root_pose[:, 3:7] = pick(near_quaternion, quaternion[h]).to(dtype)
-        # The tracker's object reset pose: the written placement itself (spawn clearance and lift included).
-        settled_position = object_root_pose[:, :3].clone()
-        yaw = pick(torch.where(use_jittered, yaw_j[n], yaw_c), yaw_j[h]).to(dtype)
-        start_kind = torch.where(started, kind[n], torch.full_like(kind[n], KIND_HOVER))
-        drawn_row = pick(row[n], row[h])
-        # z_grasp: the precomputed height at dh = 0 of the drawn orientation, plus dh - the base sits dh lower, so link8
-        # at the grasp of the resting object sits dh higher above it.
-        grasp_height = self._arm_grasp_heights.lookup(slots, pick(bank_index[n], bank_index[h])) + shift
-        # The spawned object's top in the world frame (the hover start's open hand clears it).
-        object_top_w = origin[:, 2] + (ARM_CELL_TABLE_TOP_M + pick(offset[n], offset[h])
-                                       + self._arm_orientation_height_m[drawn_row]).to(dtype)
-        hand_q = level[n].to(dtype)[:, None] * self._final_hand_q[slots]
         # The held-up near start's initial feed-forward (table v8): the pair's rung in the environment's physics bin - a
         # pinned scale (the filter's rung) in its place, the same product with the slot's direction - on the written
         # near starts held up (lift > 0); zero on the table, for a hover start and a fallback, whatever scale was pinned
@@ -712,11 +680,21 @@ class ArmMountedResetMixin:
                 pinned_feedforward[:, None],
                 override.feedforward_scale[env_ids].unsqueeze(-1) * table.feedforward_direction_nm[slots],
                 hand_feedforward)
-        held_up = started & (lift[n] > 0.0)
-        hand_feedforward = torch.where(held_up[:, None], hand_feedforward, 0.0)
-        arm_q = torch.where(use_jittered[:, None], jittered.q, centre.q).to(dtype)
+        # The near start: the jittered placement where it solves and keeps the rule (a pinned zero jitter: the centre's
+        # own solution), else the cell centre where it does; neither - the hover cell. The tracker's object reset pose is
+        # the written placement itself (spawn clearance and lift included); the object's top in the world frame is what
+        # the hover start's open hand clears. One launch, the outcomes' counts with it.
+        (settled_position, yaw, start_kind, drawn_bank, cell, held_up, object_top_w, hand_q, hand_feedforward,
+         arm_q) = choose_start(self.arm_start_log.totals, object_root_pose, (
+            near, jittered.ok, centre.ok, posture, jitter, yaw_j, position, quaternion, yaw_c, centre_position,
+            centre_quaternion, jittered.q, centre.q, stored, kind, row, bank_index, offset, lift, level,
+            env.scene.env_origins[env_ids], self._arm_orientation_height_m, slots, self._final_hand_q, hand_feedforward,
+            KIND_HOVER, ARM_CELL_TABLE_TOP_M))
+        # z_grasp: the precomputed height at dh = 0 of the drawn orientation, plus dh - the base sits dh lower, so link8
+        # at the grasp of the resting object sits dh higher above it.
+        grasp_height = self._arm_grasp_heights.lookup(slots, drawn_bank) + shift
         return ArmStart(slots, yaw, settled_position, object_top_w, arm_q=arm_q, hand_q=hand_q,
-                        hand_feedforward=hand_feedforward, kind=start_kind, cell=pick(stored[n], stored[h]),
+                        hand_feedforward=hand_feedforward, kind=start_kind, cell=cell,
                         held_up=held_up, grasp_height=grasp_height)
 
     def _arm_hover_start(self, env_ids, joint_position, object_top_m) -> tuple[torch.Tensor, torch.Tensor]:

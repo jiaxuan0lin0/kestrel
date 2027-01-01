@@ -38,12 +38,12 @@ The chain value with the beads' depth charge (the user 11-26), over the chain's 
     v_k = s_k + depth_k + kappa e_k                      depth_k = max(0, r_k - sd(x_k)), the bead's intrusion depth
     D_f = mean_k v_k | sum_k v_k | max_k v_k             (env.actions.task_state.hand_rope_normalisation)
 
-the detour weight kappa >= 0 (hand_rope_detour_weight; DETOUR_WEIGHT = 1 by default: the excess as the field gives it),
-recorded in the stage contract (hand_nodes.hand_node_contract); the best-so-far chain quantities' input
-(best_progress.py, the user 11-27: mean_f D_f and max_f D_f, linear), and Xc = max over the valid chains of (D_f - the
-same aggregate of s_k) (0 without a valid chain; a log). A chain with a non-finite point (an invalid simulated state, or
-an episode without a bound target) has no value (NaN): its environment's chain quantities are then not finite and pay
-nothing.
+the detour weight kappa >= 0 (hand_rope_detour_weight; DETOUR_WEIGHT = 1 by default: the excess as the field gives it; 0:
+v_k = s_k + depth_k, field.ts is not loaded), recorded in the stage contract (hand_nodes.hand_node_contract); the
+best-so-far chain quantities' input (best_progress.py, the user 11-27: mean_f D_f and max_f D_f, linear), and Xc = max over
+the valid chains of (D_f - the same aggregate of s_k) (0 without a valid chain; a log). A chain with a non-finite point (an
+invalid simulated state, or an episode without a bound target) has no value (NaN): its environment's chain quantities are
+then not finite and pay nothing.
 
 Per tick: the node kernel writes the chains' points, references, object rows, per point s_k and s_k + depth_k,
 validity, the field's nodes and each environment's grasp row (bind's buffers), then one composition launch
@@ -161,6 +161,11 @@ def chain_extra_points() -> list[tuple[int, int, str, tuple[float, float, float]
     return extra
 
 
+def no_excess(nodes: torch.Tensor, rows: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
+    """The field of the detour weight 0: no excess, D_f is the straight distances and the depth charge alone."""
+    return torch.zeros_like(eps)
+
+
 def field_files(directory) -> dict[str, Path]:
     """The field directory's three files by role (FIELD_FILES)."""
     return {role: Path(directory) / name for role, name in FIELD_FILES.items()}
@@ -246,6 +251,44 @@ def rope_hand_terms(excess: wp.array2d(dtype=float), node_index: wp.array2d(dtyp
     excess_max[n] = xc
 
 
+class RecordedField:
+    """``field(nodes, rows, eps)`` on the device: every batch size's forward recorded once as a CUDA graph on its own input
+    buffers (after RECORD_AFTER plain calls, in which TorchScript specializes and fuses it) and replayed with one launch
+    instead of its hundred and more. The result is valid until the next call: the batch sizes share their graphs' memory, which
+    is theirs alone; a batch above LARGEST_BATCH therefore runs plainly (8,192 rows would keep 300 MB, and the tick that
+    evaluates every environment waits for the device anyway)."""
+
+    RECORD_AFTER = 3
+    LARGEST_BATCH = 1024
+
+    def __init__(self, field, device) -> None:
+        self.field, self.device = field, torch.device(device)
+        self._recorded: dict = {}
+        self._memory = torch.cuda.graph_pool_handle() if self.device.type == "cuda" else None
+
+    def _record(self, nodes: torch.Tensor, rows: torch.Tensor, eps: torch.Tensor) -> tuple:
+        inputs = tuple(value.clone() for value in (nodes, rows, eps))
+        for _ in range(self.RECORD_AFTER):
+            self.field(*inputs)
+        graph = torch.cuda.CUDAGraph()
+        # thread_local: other threads (NCCL's watchdog, the log writers) may touch the device during the recording.
+        with torch.cuda.graph(graph, pool=self._memory, capture_error_mode="thread_local"):
+            out = self.field(*inputs)
+        return inputs, graph, out
+
+    def __call__(self, nodes: torch.Tensor, rows: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
+        count = len(nodes)
+        if self._memory is None or count > self.LARGEST_BATCH:
+            return self.field(nodes, rows, eps)
+        if count not in self._recorded:
+            self._recorded[count] = self._record(nodes, rows, eps)
+        inputs, graph, out = self._recorded[count]
+        for buffer, value in zip(inputs, (nodes, rows, eps)):
+            buffer.copy_(value)
+        graph.replay()
+        return out
+
+
 class HandRopeField:
     """The rope field of one rank's target rows on the device. ``target_ids`` (T,) the node term's sorted target ids,
     ``grasp_ids`` (T,) each one's grasp id (TargetSet.grasp_ids), ``scene_digest`` / ``grasp_digest`` the run's target
@@ -314,9 +357,11 @@ class HandRopeField:
         self.chain_valid = torch.as_tensor(CHAIN_VALID.astype(np.int32), device=self.device)
         self.node_index = torch.as_tensor(NODE_INDEX.astype(np.int32), device=self.device)
         del lookup
-        self.field = torch.jit.load(str(field_files(directory)["field"]), map_location=self.device).eval()
+        self.field = (torch.jit.load(str(field_files(directory)["field"]), map_location=self.device).eval()
+                      if detour_weight > 0.0 else no_excess)
         self.generator = torch.Generator(device=self.device)
         self.generator.manual_seed(torch.initial_seed() + NOISE_SEED_OFFSET)
+        self.field = RecordedField(self.field, self.device)
         self._compose = KernelLaunch(rope_hand_terms, self.device)
         self._rows_compose = KernelLaunch(rope_hand_terms, self.device)     # a row subset's (rows_value)
         self.count = None
@@ -414,6 +459,6 @@ class HandRopeField:
 
 __all__ = ["CHAIN_COUNT", "CHAIN_FINGERS", "CHAIN_POINTS", "CHAIN_SEGMENTS", "CHAIN_VALID", "CHECK_KEYS",
            "DETOUR_WEIGHT", "FIELD_FILES", "FIELD_NODES", "HandRopeField", "LOOKUP_KEYS", "NODE_INDEX",
-           "NORMALISATION", "NORMALISATIONS", "ROOT_RADIUS_M", "ROPE_FIELD_RULE", "TIP_OFFSETS_M", "TIP_RADIUS_M",
-           "chain_extra_points", "chain_layout", "chain_link", "field_files", "load_lookup", "read_checks",
+           "NORMALISATION", "NORMALISATIONS", "ROOT_RADIUS_M", "ROPE_FIELD_RULE", "RecordedField", "TIP_OFFSETS_M",
+           "TIP_RADIUS_M", "chain_extra_points", "chain_layout", "chain_link", "field_files", "load_lookup", "read_checks",
            "rope_hand_terms"]

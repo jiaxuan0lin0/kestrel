@@ -31,10 +31,11 @@ from manipulation.robots.fr3_h22_geometry import (
     FR3_FLANGE_BODY_NAME, FR3_JOINT_NAMES, FR3_VELOCITY_ENVELOPE_GAIN_RAD_S2, FR3_VELOCITY_ENVELOPE_LOWER_RAD,
     FR3_VELOCITY_ENVELOPE_OFFSET_RAD_S, FR3_VELOCITY_ENVELOPE_TOLERANCE_RAD_S, FR3_VELOCITY_ENVELOPE_UPPER_RAD,
     FR3_VELOCITY_LIMITS_RAD_S)
-from manipulation.tensor_rows import fill_rows
+from manipulation.tensor_rows import row_index
 from manipulation.tasks.kestrel.core.control.joint_index import (drive_actuator, select_joints,
                                                                   setter_joint_ids)
 from manipulation.tasks.kestrel.core.kernels.launch import CachedLaunch
+from manipulation.tasks.kestrel.core.kernels.row_fills import row_fills
 
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
@@ -206,19 +207,17 @@ class FR3JointDeltaAction(ActionTerm):
             *(getattr(self._asset.actuators.target_command, name).torch for name in ("position", "velocity", "effort"))))
 
     def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
-        ids = slice(None) if env_ids is None else env_ids
-        asset_env_ids = None if isinstance(ids, slice) else ids
+        ids = row_index(env_ids)
+        asset_env_ids = None if isinstance(ids, slice) else env_ids
         joint_pos = select_joints(self._asset.data.joint_pos.torch, self, "_joint_ids")
         self.held_target[ids] = joint_pos[ids]
-        fill_rows(self.velocity, ids, 0.0)
-        fill_rows(self._raw_actions, ids, 0.0)
-        fill_rows(self.discard_steps, ids, 0.0)
         # The controller holds the measured joints: the drive's targets at them, no velocity, no joint effort yet (a
         # restore overwrites the ramp with the snapshot's; the next tick writes the targets from it).
         self.ramp_start[ids] = joint_pos[ids]
         self.ramp_end[ids] = joint_pos[ids]
-        fill_rows(self.ramp_velocity, ids, 0.0)
-        fill_rows(self.ramp_ticks, ids, self._decimation + 1)
+        row_fills(self, self.device)(ids, (
+            (self.velocity, 0.0), (self._raw_actions, 0.0), (self.discard_steps, 0.0), (self.ramp_velocity, 0.0),
+            (self.ramp_ticks, self._decimation + 1)))
         joint_ids = setter_joint_ids(self, "_joint_ids", self.device)
         command = self._asset.actuators.target_command
         command.set_position_index(value=joint_pos[ids].contiguous(), joint_ids=joint_ids, env_ids=asset_env_ids)

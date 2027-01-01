@@ -20,6 +20,7 @@ train/launch.sh --name first --updates 200000 -- --target-set tabletop_restmodes
 | `check_environment.py` | Checks that this machine has our exact software versions and working GPUs |
 | `fetch_data.py` | Downloads the data and checks every file |
 | `job.sbatch` | The file to submit to Slurm: nodes, GPUs, time and the run's settings at the top |
+| `job_large.sbatch` | The same for the large network, on B200 or B300 cards |
 | `slurm.sh` | The whole way as one Slurm job: setup, check of every node, training, continuing |
 | `setup.sh` | Installs the environment and downloads the data; does steps 1 and 2 |
 | `launch.sh` | Starts training on one node, or one node's part of a larger run |
@@ -60,11 +61,13 @@ different numbers of GPUs. On one machine, the command at the top is all you nee
 
 | Card | Environments per GPU | Why |
 | --- | --- | --- |
-| RTX 5090, 32 GB | 8,192 (default) | 27.3 GB in use with 10 objects |
+| RTX 5090, 32 GB | 8,192 (default) | 26 GiB in use with 8 or 9 objects |
 | B200, 180 GB | `--envs 16384` | About 140 GB with all 1,000 objects of `tabletop` on every card (estimated, not measured) |
 | B300, 288 GB | `--envs 16384` | The same; memory is not the limit |
+| B200, large network | `--envs 16384` | About 157 GiB with all 1,000 objects of `tabletop` on every card (estimated, not measured); 143 GiB with `PARTS=16` |
 
-On B200 and B300 cards, let every one hold all objects: `-- env.object_placement=replicated`, as `job.sbatch` does. The sampler
+On B200 and B300 cards, let every one hold all objects and give the physics more room per environment, as `job.sbatch`
+does: `-- env.object_placement=replicated env.sim.physics.solver_cfg.njmax=2048`. The sampler
 then moves practice between all of them. By default the objects are divided among the cards, which suits cards with less memory; [docs/object_placement.md](../docs/object_placement.md) compares both.
 
 **Slurm.** Set the nodes, GPUs, time and the name of the run at the top of [`job.sbatch`](job.sbatch), then submit it from
@@ -74,7 +77,11 @@ the repository:
 sbatch train/job.sbatch
 ```
 
-It calls `slurm.sh`, which also takes everything as arguments, for example GPUs wherever they are free, 5 on one node and 6
+[`job_large.sbatch`](job_large.sbatch) is the same job for the large network: tokens and memories 512 wide and not 256, six
+Transformer layers behind the memories and not two. Playing or continuing its checkpoints by hand needs
+the same `agent.` settings as in the file.
+
+Both call `slurm.sh`, which also takes everything as arguments, for example GPUs wherever they are free, 5 on one node and 6
 on another:
 
 ```bash

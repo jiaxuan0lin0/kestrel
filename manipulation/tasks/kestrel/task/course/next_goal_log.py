@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import torch
 
+from . import episode_log_kernels as kernels
 from .tolerances import GOAL_FINAL_POSITION_M, GOAL_FINAL_ROTATION_RAD
 
 
@@ -36,30 +37,10 @@ class NextGoalLog:
         counted episode, 0 for one the solver fault ended (None: all counted); no host synchronization."""
         tracker = self.tracker
         ladder, lift, goals, env = tracker.ladder, tracker.lift, tracker.next_goals, tracker._env
-        reached, given = ladder.ended_goals[ids], ladder.ended_given[ids]
-        later = (reached - 1).clamp_min(0)
-        # The arrivals' steps mean something only from the first arrival on.
-        first_arrival = goals.first_arrival[ids]
-        lived = env.episode_length_buf[ids] + goals.clock_offset[ids]
-        lived_after_first = torch.where(given > 0, lived - first_arrival, 0)
-        # ``latest_arrival`` is the latest one another goal followed; an episode that ended with an arrival has it at its end.
-        latest_arrival = torch.where(reached > given, lived, goals.latest_arrival[ids])
-        time_to_reach = torch.where(later > 0, latest_arrival - first_arrival, 0).to(torch.float64) * env.step_dt
-        # The goal given last, where it was not reached: dropped, else failed, else out of time.
-        unreached = given > later
-        dropped = unreached & (lift.events[ids, 2:].sum(-1) > goals.drops[ids])
-        failed = unreached & ~dropped & ladder.step_failed[ids]
-        timed_out = unreached & ~dropped & ~failed
-        position, rotation = lift.goal_error[ids].unbind(-1)
-        sums = torch.stack((reached, reached, later, time_to_reach, lived_after_first, dropped, failed,
-                            timed_out & (position <= GOAL_FINAL_POSITION_M),
-                            timed_out & (rotation <= GOAL_FINAL_ROTATION_RAD)), -1)
-        counts = torch.stack((torch.ones_like(reached), reached > 0, given, later, lived, given, given, timed_out,
-                              timed_out), -1)
-        values = torch.stack((sums, counts.to(torch.float64)))
-        if weight is not None:
-            values = values * weight[:, None]
-        self.sums += values.sum(1)
+        kernels.add_episodes(self, kernels.next_goal_episodes, ids, weight, (
+            env.step_dt, GOAL_FINAL_POSITION_M, GOAL_FINAL_ROTATION_RAD, ladder.ended_goals, ladder.ended_given,
+            ladder.step_failed, lift.events, lift.goal_error, goals.first_arrival, goals.latest_arrival, goals.clock_offset,
+            goals.drops, env.episode_length_buf, self.sums))
 
     def clear(self) -> None:
         self.sums.zero_()

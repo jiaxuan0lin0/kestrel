@@ -12,7 +12,6 @@ from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers.manager_base import ManagerTermBase
 from isaaclab.utils.configclass import configclass
-from isaaclab.utils.math import axis_angle_from_quat
 from isaaclab.utils.math import compute_pose_error
 from isaaclab.utils.math import matrix_from_quat
 from isaaclab.utils.math import quat_apply_inverse
@@ -28,8 +27,11 @@ from manipulation.tasks.kestrel.core.control.actions import (
 )
 from manipulation.tasks.kestrel.core.control.actions import H22MITAction
 from manipulation.tasks.kestrel.core.control.joint_index import (
+    joint_index,
     select_joints,
 )
+from manipulation.tasks.kestrel.core.kernels.warp_math import reciprocal_f32
+from manipulation.tasks.kestrel.core.mdp import observation_kernels as kernels
 from manipulation.tasks.kestrel.core.sensing.sensor_model import get_sensor_model
 from manipulation.tasks.kestrel.core.task_state.tracker import (
     TaskStateTracker,
@@ -371,46 +373,18 @@ class ArmProprioceptionObservation(ManagerTermBase):
 
     def __call__(self, env: ManagerBasedEnv, measured: bool = True) -> torch.Tensor:
         del env
-        robot = self._robot
+        data, arm = self._robot.data, self._arm_action
         state = self._sensors.robot_state(measured)
-        root_pose_w = robot.data.root_link_pose_w.torch
-        root_vel_w = robot.data.root_link_vel_w.torch
-        palm_pose_w = state.palm_pose_w
-        palm_vel_w = state.palm_vel_w
-        palm_pos_b, palm_quat_b = subtract_frame_transforms(
-            root_pose_w[:, :3], root_pose_w[:, 3:7], palm_pose_w[:, :3], palm_pose_w[:, 3:7])
-        palm_linear_vel_b, palm_angular_vel_b = _relative_twist(
-            root_pose_w[:, :3], root_pose_w[:, 3:7], root_vel_w, palm_pose_w[:, :3], palm_vel_w)
         joint_pos = state.joint_pos
-        joint_vel = state.joint_vel
-        joint_vel_limits = robot.data.joint_vel_limits.torch
-        arm_joint_pos = select_joints(joint_pos, self, "_arm_joint_ids")
-        hand_joint_pos = select_joints(joint_pos, self, "_hand_joint_ids")
-        arm_range = (self._arm_joint_limits[..., 1] - self._arm_joint_limits[..., 0]).clamp_min(1e-06)
-        hand_range = torch.clamp_min(
-            self._safe_hand_joint_limits[..., 1] - self._safe_hand_joint_limits[..., 0], 1e-06)
-        arm = self._arm_action
-        observation = torch.cat(
-            (
-                _normalize_position(palm_pos_b, PALM_POSITION_SCALE_M),
-                _rotation_6d_from_quat(palm_quat_b),
-                _normalize_position(palm_linear_vel_b, PALM_LINEAR_VELOCITY_SCALE_M_S),
-                _normalize_position(palm_angular_vel_b, PALM_ANGULAR_VELOCITY_SCALE_RAD_S),
-                _normalize_joint_position(arm_joint_pos, self._arm_joint_limits),
-                _normalize_joint_velocity(select_joints(joint_vel, self, "_arm_joint_ids"),
-                                          select_joints(joint_vel_limits, self, "_arm_joint_ids")),
-                (arm.held_target - arm_joint_pos) / arm_range,
-                arm.velocity / arm.max_joint_speed,
-                _normalize_joint_position(hand_joint_pos, self._safe_hand_joint_limits),
-                _normalize_joint_velocity(select_joints(joint_vel, self, "_hand_joint_ids"),
-                                          select_joints(joint_vel_limits, self, "_hand_joint_ids")),
-                (self._hand_action.controller.joint_pos_target - hand_joint_pos) / hand_range,
-            ),
-            dim=-1,
-        )
-        if observation.shape[-1] != self.feature_dim:
-            raise RuntimeError(f"Arm proprioception must be {self.feature_dim}-D; got {observation.shape[-1]}.")
-        return observation
+        out = joint_pos.new_empty(len(joint_pos), self.feature_dim)
+        kernels.launch(self, kernels.arm_proprioception, len(out), (
+            data.root_link_pose_w.torch, data.root_link_vel_w.torch, state.palm_pose_w, state.palm_vel_w, joint_pos,
+            state.joint_vel, data.joint_vel_limits.torch, joint_index(self, "_arm_joint_ids", out.device),
+            joint_index(self, "_hand_joint_ids", out.device), self._arm_joint_limits, self._safe_hand_joint_limits,
+            arm.held_target, arm.velocity, arm.max_joint_speed.expand_as(arm.velocity),
+            self._hand_action.controller.joint_pos_target, reciprocal_f32(PALM_POSITION_SCALE_M),
+            reciprocal_f32(PALM_LINEAR_VELOCITY_SCALE_M_S), reciprocal_f32(PALM_ANGULAR_VELOCITY_SCALE_RAD_S), out))
+        return out
 
 
 class ObjectPoseInBaseObservation(ManagerTermBase):
@@ -429,12 +403,11 @@ class ObjectPoseInBaseObservation(ManagerTermBase):
 
     def __call__(self, env: ManagerBasedEnv, measured: bool = True) -> torch.Tensor:
         del env
-        root_pose_w = self._robot.data.root_link_pose_w.torch
-        object_pose_w = self._sensors.object_frame_pose_w(measured)
-        object_pos_b, object_quat_b = subtract_frame_transforms(
-            root_pose_w[:, :3], root_pose_w[:, 3:7], object_pose_w[:, :3], object_pose_w[:, 3:7])
-        return torch.cat((_normalize_position(object_pos_b, PALM_POSITION_SCALE_M),
-                          _rotation_6d_from_quat(object_quat_b)), dim=-1)
+        pose = self._sensors.object_frame_pose_w(measured)
+        out = pose.new_empty(len(pose), self.feature_dim)
+        kernels.launch(self, kernels.pose_in_frame, len(out), (
+            self._robot.data.root_link_pose_w.torch, pose, reciprocal_f32(PALM_POSITION_SCALE_M), out))
+        return out
 
 
 class ObjectPoseInPalmObservation(ManagerTermBase):
@@ -458,26 +431,11 @@ class ObjectPoseInPalmObservation(ManagerTermBase):
         """The frame the policy sees the object in (core/sensing/object_frame.py) relative to the palm. ``measured``: the
         estimator's object pose and the delayed palm (core/sensing/sensor_model.py)."""
         del env
-        palm_pose_w = self._sensors.robot_state(measured).palm_pose_w
-        object_pose_w = self._sensors.object_frame_pose_w(measured)
-        object_pos_p, object_quat_p = subtract_frame_transforms(
-            palm_pose_w[:, :3],
-            palm_pose_w[:, 3:7],
-            object_pose_w[:, :3],
-            object_pose_w[:, 3:7],
-        )
-        observation = torch.cat(
-            (
-                _normalize_position(object_pos_p, OBJECT_RELATIVE_POSITION_SCALE_M),
-                _rotation_6d_from_quat(object_quat_p),
-            ),
-            dim=-1,
-        )
-        if observation.shape[-1] != self.feature_dim:
-            raise RuntimeError(
-                f"State-based vision must be {self.feature_dim}-D; got {observation.shape[-1]}."
-            )
-        return observation
+        pose = self._sensors.object_frame_pose_w(measured)
+        out = pose.new_empty(len(pose), self.feature_dim)
+        kernels.launch(self, kernels.pose_in_frame, len(out), (
+            self._sensors.robot_state(measured).palm_pose_w, pose, reciprocal_f32(OBJECT_RELATIVE_POSITION_SCALE_M), out))
+        return out
 
 
 class GoalErrorObservation(ManagerTermBase):
@@ -507,38 +465,17 @@ class GoalErrorObservation(ManagerTermBase):
         sensors = self._sensors
         measured = measured and sensors.records
         joint_pos = sensors.robot_state(measured).joint_pos
-        # The hand columns by a cached device index (a Python-list index uploads the list: a host synchronization).
-        joint_limits = select_joints(self._robot.data.soft_joint_pos_limits.torch, self, "_hand_joint_ids")
-        hand_range = torch.clamp_min(
-            joint_limits[..., 1]
-            - joint_limits[..., 0],
-            1e-06,
-        )
-        hand_error = (
-            tracker.final_target_hand_q - select_joints(joint_pos, self, "_hand_joint_ids")
-        ) / hand_range
         if measured:
             position_error, rotation_error = tracker.goal_pose_error_at(
                 sensors.object_pose_w(True), sensors.robot_state(True).palm_pose_w)
         else:
             position_error, rotation_error = tracker.goal_pose_error()
-        delta_m = tracker.cfg.goal_position_smoothing_m
-        position_observation = position_error / torch.sqrt(
-            position_error.square().sum(dim=-1, keepdim=True) + delta_m**2
-        )
-        delta_rad = tracker.cfg.goal_rotation_smoothing_rad
-        rotation_observation = rotation_error_6d(rotation_error) / torch.sqrt(
-            rotation_error.square().sum(dim=-1, keepdim=True) + delta_rad**2
-        )
-        observation = torch.cat(
-            (position_observation, rotation_observation, hand_error),
-            dim=-1,
-        )
-        if observation.shape[-1] != self.feature_dim:
-            raise RuntimeError(
-                f"Grasp goal observation must be {self.feature_dim}-D; got {observation.shape[-1]}."
-            )
-        return observation
+        out = joint_pos.new_empty(len(joint_pos), self.feature_dim)
+        kernels.launch(self, kernels.goal_error, len(out), (
+            position_error, rotation_error, joint_pos, self._robot.data.soft_joint_pos_limits.torch,
+            joint_index(self, "_hand_joint_ids", out.device), tracker.final_target_hand_q,
+            tracker.cfg.goal_position_smoothing_m**2, tracker.cfg.goal_rotation_smoothing_rad**2, out))
+        return out
 
 
 class TargetConditionObservation(ManagerTermBase):
@@ -570,30 +507,18 @@ class TargetConditionObservation(ManagerTermBase):
             tracker.cfg.target_position_input_scale_m
         )
         self._sensors = get_sensor_model(env)
+        self._finite = torch.ones(1, dtype=torch.bool, device=env.device)
 
     def __call__(self, env: ManagerBasedEnv) -> torch.Tensor:
         target = self._sensors.object_frames.pose_in_object(
             self._tracker.final_target_palm_position_object, self._tracker.final_target_palm_quaternion_object)
-        observation = torch.cat(
-            (
-                object_indices(env)
-                .unsqueeze(-1)
-                .to(self._tracker.final_target_hand_q.dtype),
-                _normalize_position(target[:, :3], self._final_target_position_scale_m),
-                _rotation_6d_from_quat(target[:, 3:7]),
-                _normalize_joint_position(
-                    self._tracker.final_target_hand_q, self._hand_joint_limits
-                ),
-            ),
-            dim=-1,
-        )
-        if observation.shape != (env.num_envs, self.feature_dim):
-            raise RuntimeError(
-                f"Final grasp target condition must have shape {(env.num_envs, self.feature_dim)}; got {tuple(observation.shape)}."
-            )
+        out = target.new_empty(len(target), self.feature_dim)
+        kernels.launch(self, kernels.target_condition, len(out), (
+            object_indices(env), target, self._tracker.final_target_hand_q, self._hand_joint_limits,
+            reciprocal_f32(self._final_target_position_scale_m), self._finite, out))
         # On the device (a host read would synchronize every observation): a non-finite target aborts the run.
-        torch._assert_async(torch.isfinite(observation).all(), "Final grasp target condition contains non-finite values.")
-        return observation
+        torch._assert_async(self._finite, "Final grasp target condition contains non-finite values.")
+        return out
 
 
 class GoalErrorMagnitudeObservation(ManagerTermBase):
@@ -626,17 +551,14 @@ class GoalErrorMagnitudeObservation(ManagerTermBase):
     ) -> torch.Tensor:
         del env
         palm_pose, object_pose = self.poses(measured)
-        palm_position, palm_quaternion = subtract_frame_transforms(
-            object_pose[:, :3], object_pose[:, 3:7], palm_pose[:, :3], palm_pose[:, 3:7]
-        )
-        pos_error, error_quaternion = subtract_frame_transforms(
-            palm_position,
-            palm_quaternion,
-            self._tracker.final_target_palm_position_object,
-            self._tracker.final_target_palm_quaternion_object,
-        )
-        rot_error = axis_angle_from_quat(error_quaternion)
-        return goal_error_magnitude(pos_error, rot_error, pos_reference_scale_m)
+        out = palm_pose.new_empty(len(palm_pose), ABSOLUTE_ERROR_MAGNITUDE_DIM)
+        kernels.launch(self, kernels.goal_error_magnitude, len(out), (
+            object_pose, palm_pose, self._tracker.final_target_palm_position_object,
+            self._tracker.final_target_palm_quaternion_object, reciprocal_f32(POS_MAGNITUDE_FINE_SCALE_M),
+            reciprocal_f32(math.asinh(pos_reference_scale_m / POS_MAGNITUDE_FINE_SCALE_M)),
+            reciprocal_f32(ROT_MAGNITUDE_FINE_SCALE_RAD), reciprocal_f32(math.asinh(math.pi / ROT_MAGNITUDE_FINE_SCALE_RAD)),
+            out))
+        return out
 
 
 class FeedforwardCommandObservation(ManagerTermBase):

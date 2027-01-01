@@ -260,6 +260,13 @@ class EpisodeGroups:
         self.device = torch.device(device)
         self._keys, self._values = [], []
 
+    def rows(self, count):
+        """``count`` new rows for the pool's counting launch to fill (record_kernel.COUNT_ENDING, ``add``'s rule): keys
+        (count,) int64 and values (count, WIDTH) float64."""
+        self._keys.append(torch.empty(count, dtype=torch.int64, device=self.device))
+        self._values.append(torch.empty(count, self.WIDTH, dtype=torch.float64, device=self.device))
+        return self._keys[-1], self._values[-1]
+
     def add(self, targets, start, sources, errors, limits, successes, finals, lengths, highest, paid, mask=None):
         """``start``: the episodes' start rows h0 (the group key); ``successes`` their final successes, ``finals`` the
         fixed-final certificates at their endings, ``highest`` / ``paid`` their confirmed rows h and paid rows."""

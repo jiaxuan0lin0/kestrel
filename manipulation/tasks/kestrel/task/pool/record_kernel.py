@@ -444,8 +444,100 @@ def _count_unretained(
             wp.atomic_add(outcomes, _count_index(slot, sources, outcome_width, column), wp.int64(1))
 
 
+@wp.kernel
+def _count_ending(
+    ids: wp.array(dtype=wp.int64),
+    reset: wp.array(dtype=wp.bool),
+    episode_length: wp.array(dtype=wp.int64),
+    faulted: wp.array(dtype=wp.bool),
+    source_of: wp.array(dtype=wp.int64),
+    target: wp.array(dtype=wp.int64),
+    prelift_latched: wp.array(dtype=wp.bool),
+    object_table_contact: wp.array(dtype=wp.bool),
+    hand_table_contact: wp.array(dtype=wp.bool),
+    ended_final: wp.array(dtype=wp.bool),
+    ended_failed: wp.array(dtype=wp.bool),
+    ended_h0: wp.array(dtype=wp.int64),
+    ended_h: wp.array(dtype=wp.int64),
+    ended_paid: wp.array(dtype=wp.int64),
+    fixed_final: wp.array(dtype=wp.bool),
+    clock_offset: wp.array(dtype=wp.int64),
+    wrist_error: wp.array(dtype=float),
+    rotation_error: wp.array(dtype=float),
+    pad_way: wp.array(dtype=float),
+    pad_angle: wp.array(dtype=float),
+    palm6_error: wp.array(dtype=float),
+    position_limit: wp.array(dtype=float),
+    rotation_limit: wp.array(dtype=float),
+    way_limit: wp.array(dtype=float),
+    angle_limit: wp.array(dtype=float),
+    sorted_labels: wp.array(dtype=wp.int64),
+    sorted_slots: wp.array(dtype=wp.int64),
+    group_labels: wp.array(dtype=wp.int64),
+    group_slots: wp.array(dtype=wp.int64),
+    rows: wp.int64,
+    sources: int,
+    yield_width: int,
+    outcome_width: int,
+    columns: wp.array(dtype=wp.int32),
+    yields: wp.array(dtype=wp.int64),
+    outcomes: wp.array(dtype=wp.int64),
+    source_outcomes: wp.array2d(dtype=float),
+    keys: wp.array(dtype=wp.int64),
+    values: wp.array2d(dtype=wp.float64),
+):
+    """An ending episode: the pool's counters per (target, source) - ``columns`` the final success's yield column, then
+    the completed, certified, post-certification table contact and failed outcome columns -, the outcomes per source, and
+    the episode group's key and value row (sampling.EpisodeGroups; zeros for an episode that does not count)."""
+    i = wp.tid()
+    n = int(ids[i])
+    completed = reset[n] and episode_length[n] > wp.int64(0) and not faulted[n]
+    success = completed and ended_final[n]
+    source = source_of[n]
+    slot = _target_slot(target[n], sorted_labels, sorted_slots)
+    one = wp.int64(1)
+    if completed:
+        source_outcomes[int(source), 0] += 1.0
+        if success:
+            source_outcomes[int(source), 1] += 1.0
+        if slot >= wp.int64(0):
+            at = _count_index(slot, sources, outcome_width, int(source) * outcome_width)
+            if success:
+                yields[_count_index(slot, sources, yield_width, int(source) * yield_width + columns[0])] += one
+            outcomes[at + columns[1]] += one
+            if prelift_latched[n]:
+                outcomes[at + columns[2]] += one
+            if object_table_contact[n] or hand_table_contact[n]:
+                outcomes[at + columns[3]] += one
+            if ended_failed[n]:
+                outcomes[at + columns[4]] += one
+    group = _target_slot(target[n], group_labels, group_slots)
+    start = wp.min(wp.max(ended_h0[n], wp.int64(0)), rows - one)
+    keys[i] = (wp.max(group, wp.int64(0)) * rows + start) * wp.int64(sources) + source
+    if not completed or group < wp.int64(0):
+        for c in range(values.shape[1]):
+            values[i, c] = wp.float64(0.0)
+        return
+    values[i, 0] = wp.float64(1.0)
+    values[i, 1] = wp.float64(1.0) if success else wp.float64(0.0)
+    values[i, 2] = wp.float64(1.0) if fixed_final[n] else wp.float64(0.0)
+    values[i, 3] = wp.float64(wrist_error[n])
+    values[i, 4] = wp.float64(rotation_error[n])
+    values[i, 5] = wp.float64(pad_way[n])
+    values[i, 6] = wp.float64(pad_angle[n])
+    values[i, 7] = wp.float64(palm6_error[n])
+    values[i, 8] = wp.float64(position_limit[n])
+    values[i, 9] = wp.float64(rotation_limit[n])
+    values[i, 10] = wp.float64(way_limit[n])
+    values[i, 11] = wp.float64(angle_limit[n])
+    values[i, 12] = wp.float64(float(episode_length[n] + clock_offset[n]))
+    values[i, 13] = wp.float64(float(ended_h[n]))
+    values[i, 14] = wp.float64(float(ended_paid[n]))
+
+
+COUNT_ENDING = _count_ending
 RECORD_FRAME, COPY_BEST = _record_frame, _copy_best
 FINISH_PRE, FINISH_FRAME, FINISH_STATES, COUNT_UNRETAINED = _finish_pre, _finish_frame, _finish_states, _count_unretained
 
-__all__ = ["COPY_BEST", "COUNT_UNRETAINED", "ERRORS", "FINGERPRINT_QUANTUM", "FINISH_FRAME", "FINISH_PRE", "FINISH_STATES",
-           "RECORD_FRAME", "SPLITMIX"]
+__all__ = ["COPY_BEST", "COUNT_ENDING", "COUNT_UNRETAINED", "ERRORS", "FINGERPRINT_QUANTUM", "FINISH_FRAME", "FINISH_PRE", 
+           "FINISH_STATES", "RECORD_FRAME", "SPLITMIX"]

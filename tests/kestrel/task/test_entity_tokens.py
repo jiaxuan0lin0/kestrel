@@ -12,7 +12,12 @@ from rsl_rl.storage import RolloutStorage
 from rsl_rl.utils import resolve_callable
 from tensordict import TensorDict
 
-from manipulation.tasks.kestrel.core.checkpoint.shared_contract import apply_fingertip_error_group, head_layout, latent_layout
+from manipulation.tasks.kestrel.core.checkpoint.shared_contract import (
+    apply_fingertip_error_group,
+    contract_diff,
+    head_layout,
+    latent_layout,
+)
 from manipulation.tasks.kestrel.core.mdp.object_velocity import OBJECT_VELOCITY_DIM
 from manipulation.tasks.kestrel.core.mdp.observations import FEEDFORWARD_COMMAND_DIM, GOAL_PROGRESS_DIM
 from manipulation.tasks.kestrel.core.mdp.target_hand_geometry import TARGET_HAND_GEOMETRY_KEY, TARGET_WIDTH
@@ -21,6 +26,7 @@ from manipulation.tasks.kestrel.core.rl.model.entity_tokens import (
     ENTITY_TOKENS_CONFIG,
     GOAL_GROUP,
     PRIVILEGED_TOKENS,
+    SMALL_CHUNK,
     EntityLayer,
     EntityTokens,
     apply_entity_tokens,
@@ -523,9 +529,9 @@ def test_compiled_layers_match_the_eager_ones_and_are_compiled_once_per_gradient
                     out.sum().backward()
 
     run(40)
-    run(600)
+    run(SMALL_CHUNK + 88)
     with torch.compiler.set_stance("fail_on_recompile"):
-        for rows in (1, 7, 512, 513):
+        for rows in (1, 7, SMALL_CHUNK, SMALL_CHUNK + 1):
             run(rows)
         alg.update()
 
@@ -580,6 +586,24 @@ def test_the_contract_lists_every_token_and_the_surface_encoder():
         assert [block["block"] for block in rest] == [*model.recurrent_bypass_groups, "policy_block_embedding"]
         assert sum(block["width"] for block in (tokens, *rest)) == model._get_latent_dim()
         assert model.recurrent_contract()["memories"] == list(token_columns(model))
+
+
+def test_a_checkpoint_loads_with_any_number_of_rows_computed_at_once():
+    train = _each()
+    obs, table = _observations(train, 4)
+    columns = {name: tuple(f"{name}_{k}" for k in range(obs[name].shape[-1])) for name in obs.keys()}
+    for role, model in zip(("actor", "critic"), _models(train, obs, table)):
+        head = head_layout(model, columns)
+
+        def differences(name, value):
+            other = copy.deepcopy(head)
+            assert other[0]["entity_tokens"][name] != value
+            other[0]["entity_tokens"][name] = value
+            saved, live = ({"shared": {"model_inputs": {role: {"head": layout}}}} for layout in (head, other))
+            return [line.split(":")[0] for line in contract_diff(saved, live, {})]
+
+        assert differences("chunk_rows", 16) == []
+        assert differences("layers", 9) == [f"contract.shared.model_inputs.{role}.head.0.entity_tokens.layers"]
 
 
 def test_a_width_the_heads_cannot_split_is_refused():

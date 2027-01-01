@@ -50,6 +50,7 @@ from .patch_attention_kernels import (
     POINTS,
     WIDTH,
     PatchAttention,
+    PatchMap,
     patch_records,
 )
 from .point_attention_kernels import PointAttention
@@ -115,10 +116,13 @@ class SurfaceTokens(nn.Module):
     def patches(self, target: Tensor) -> Tensor:
         """(T, 128, 128) bf16: the first linear map of the standardized features of every patch, of each target's object in its
         frame."""
-        row = self.object_row[_bits(target[:, TARGET_REGISTRATION_COLUMN])]
-        features = self.features[row, _bits(target[:, TARGET_FRAME_COLUMN])].float()
-        features = features.sub_(self.feature_mean).div_(self.feature_std).to(torch.bfloat16)
-        return F.linear(features, self.patch_in.weight[:, :FEATURES].to(torch.bfloat16))
+        row, frame = self.object_row[_bits(target[:, TARGET_REGISTRATION_COLUMN])], _bits(target[:, TARGET_FRAME_COLUMN])
+        weight = self.patch_in.weight[:, :FEATURES]
+        if target.is_cuda:
+            features = self.features.flatten(0, 1)
+            return PatchMap.apply(weight, features, (row * self.features.shape[1] + frame).int(), self.feature_mean, self.feature_std)
+        features = self.features[row, frame].float().sub_(self.feature_mean).div_(self.feature_std).to(torch.bfloat16)
+        return F.linear(features, weight.to(torch.bfloat16))
 
     def _queries(self) -> Tensor:
         """(36, 128, 4) every point's query folded with the keys' map, over the square root of the head's width."""

@@ -326,6 +326,8 @@ def _upstream_args(argv: list[str], *, play: bool) -> argparse.Namespace:
     add_args = add_common_play_args if play else add_common_train_args
     add_args(parser, agent_default="rsl_rl_cfg_entry_point", agent_help="Name of the RL agent configuration entry point.")
     parser.add_argument("--external_callback", default=None, help="Fully qualified path of the task registration.")
+    parser.add_argument("--variant", metavar="MODULE", help="A module whose configure(env_cfg, agent_cfg) changes the task's "
+                        "configuration before anything is built.")
     cli_args.add_rsl_rl_args(parser)
     add_launcher_args(parser)
     # The command line upstream's entrypoint would read: the task callback returns sys.argv[1:] as the words it left,
@@ -357,10 +359,15 @@ def _prepare_video(env_cfg, args_cli: argparse.Namespace) -> None:
 
 
 def _task_configs(args_cli: argparse.Namespace):
-    """The task's environment and agent configurations with the Hydra overrides applied."""
+    """The task's environment and agent configurations with the Hydra overrides applied, then changed by the --variant."""
+    import importlib
+
     from isaaclab_tasks.utils import resolve_task_config
 
-    return resolve_task_config(args_cli.task, args_cli.agent)
+    env_cfg, agent_cfg = resolve_task_config(args_cli.task, args_cli.agent)
+    if args_cli.variant is not None:
+        importlib.import_module(args_cli.variant).configure(env_cfg, agent_cfg)
+    return env_cfg, agent_cfg
 
 
 def _checkpoint(args_cli: argparse.Namespace, agent_cfg, log_root: str, explicit: Path | None) -> str:
@@ -490,6 +497,16 @@ def _parse_amendments(groups: list[list[str]]) -> dict[str, str]:
     return result
 
 
+def _own_whole_cores() -> None:
+    """Linux core scheduling: while a thread of this process runs, the second hardware thread of its core runs no other process.
+    A busy neighbour there halves the speed of the one thread that launches the GPU programs. Children inherit it; a kernel
+    without it refuses and nothing changes."""
+    import ctypes
+
+    PR_SCHED_CORE, CREATE, THREAD_GROUP = 62, 1, 1
+    ctypes.CDLL(None).prctl(PR_SCHED_CORE, CREATE, 0, THREAD_GROUP, 0)
+
+
 def main() -> None:
     parser = _parser()
     args, passthrough = parser.parse_known_args()
@@ -569,6 +586,7 @@ def main() -> None:
 
     if args.play:
         passthrough.extend(PLAY_OVERRIDES)
+    _own_whole_cores()
     path_entries = tuple(entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry)
     if str(PROJECT_ROOT) not in path_entries:
         os.environ["PYTHONPATH"] = os.pathsep.join((str(PROJECT_ROOT), *path_entries))

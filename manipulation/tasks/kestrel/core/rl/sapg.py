@@ -213,8 +213,9 @@ class Metrics:
         self.roots: set[str] = set()
 
     def add(self, name: str, total, count) -> None:
-        pair = torch.stack((torch.as_tensor(total, dtype=torch.float64, device=self.device).reshape(()),
-                            torch.as_tensor(count, dtype=torch.float64, device=self.device).reshape(())))
+        # A host number by a fill: a copy would wait for the card.
+        pair = torch.stack([value.to(torch.float64).reshape(()) if isinstance(value, torch.Tensor) else
+                            torch.full((), value, dtype=torch.float64, device=self.device) for value in (total, count)])
         current = self.values.get(name)
         self.values[name] = pair if current is None else current + pair
 
@@ -373,6 +374,8 @@ class LeaderFollowerUpdate:
         base_dim = action_layout_of_width(std_table.shape[-1]).base_dim
         self._std_channels = (("arm", slice(0, base_dim)), ("hand", slice(base_dim, std_table.shape[-1])))
         self.metrics = Metrics(self.device)
+        # Per block the minibatches' rows, summed entropies and std groups of this update (record_minibatch).
+        self._block_sums = None
         # Every block's training-lane count on the device (record_step's counts, without a host value per step).
         self._block_counts = [torch.tensor(size, device=self.device) for size in layout.sizes]
         # Set by compute_advantages, cleared by finish_update: minibatches need this rollout's normalized advantages.
@@ -549,11 +552,12 @@ class LeaderFollowerUpdate:
     def record_minibatch(self, entropy: torch.Tensor, std: torch.Tensor) -> None:
         # A D2 actor samples 28 latents (palm, net drives): its groups are pose and net (the "fingers" columns).
         groups = [(group, columns) for group, columns in std_groups(std.shape[-1]) if columns.start < std.shape[-1]]
-        for name, mask in self._groups():
-            count = mask.sum()
-            self.metrics.add(f"sapg/entropy_{name}", entropy[mask].double().sum(), count)
-            for group, columns in groups:
-                self.metrics.add(f"sapg/std_{group}_{name}", std[mask][:, columns].double().mean(-1).sum(), count)
+        entropy = entropy.double()
+        rows = torch.stack((torch.ones_like(entropy), entropy, *(std[..., columns].double().mean(-1) for _, columns in groups)), -1)
+        sums = rows.new_zeros(self.config.blocks, rows.shape[-1])
+        sums.index_add_(0, self.current_blocks.reshape(-1), rows.view(-1, rows.shape[-1]))
+        self._block_names = ("entropy", *(f"std_{group}" for group, _ in groups))
+        self._block_sums = sums if self._block_sums is None else self._block_sums + sums
 
     def record_ratio(self, log_prob: torch.Tensor) -> None:
         """The clip fraction from the actor's own log-probabilities: |ratio - 1| > eps over the minibatch's rows."""
@@ -590,6 +594,11 @@ class LeaderFollowerUpdate:
 
     def finish_update(self) -> dict[str, float]:
         self.record_std_table()
+        if self._block_sums is not None:
+            for index, (count, *totals) in enumerate(self._block_sums.unbind(0)):
+                for name, total in zip(self._block_names, totals):
+                    self.metrics.add(f"sapg/{name}_block{index}", total, count)
+            self._block_sums = None
         self.advantages_ready = False
         self.current_blocks = self.current_old_log_prob = self.current_valid = self.current_returns = self.valid = None
         self.updates += 1

@@ -33,6 +33,7 @@ NAME=main                   # the run; its files go to runs/NAME
 UPDATES=200000              # its end, counted from the first start
 ENVS=16384                  # environments per GPU: 16384 on a B200 or B300, 8192 on a card with 32 GB
 PLACEMENT=replicated        # every GPU holds all objects; "sharded" divides them, for cards with less memory
+SOLVER_ROWS=2048            # constraint rows of the physics per environment; an episode that needs more is discarded. 1280 on a card with 32 GB
 REPO=GayunLam/archive-0417  # Hugging Face dataset repository of the data
 MAKE_DATA=tabletop          # our target set: its finished steps are downloaded, the others run first (train/PREPARE.md)
 # If the nodes have several networks, name the fast one (see "ip addr" and "ibv_devinfo" on a node):
@@ -43,4 +44,5 @@ options=(--name "$NAME" --updates "$UPDATES" --envs "$ENVS")
 [[ -z "$REPO" ]] || options+=(--repo "$REPO")
 [[ -z "$MAKE_DATA" || " $* " == *" --make-data "* ]] || options+=(--make-data "$MAKE_DATA")
 while [[ $# -gt 0 && "$1" != -- ]]; do options+=("$1"); shift; done
-exec bash train/slurm.sh "${options[@]}" -- env.object_placement="$PLACEMENT" "${@:2}"
+exec bash train/slurm.sh "${options[@]}" -- env.object_placement="$PLACEMENT" \
+    env.sim.physics.solver_cfg.njmax="$SOLVER_ROWS" "${@:2}"

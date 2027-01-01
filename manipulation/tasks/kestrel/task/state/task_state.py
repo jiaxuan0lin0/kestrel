@@ -88,7 +88,7 @@ from manipulation.tasks.kestrel.task.course.palm_points import (
     PalmPointError,
     validated_palm_points,
 )
-from manipulation.tasks.kestrel.task.state.start_kernel import BIND_ROW, START_TAIL
+from manipulation.tasks.kestrel.task.state.start_kernel import BIND_ROW, PUBLISH_START, START_TAIL
 from manipulation.tasks.kestrel.core.mdp.object_shape import policy_shape_table
 from manipulation.tasks.kestrel.core.mdp.potential import failure_terminations
 from manipulation.tasks.kestrel.core.mdp.balanced_failure import policy_blocks
@@ -821,8 +821,8 @@ class KestrelTaskState(TaskStateTracker):
         rope, sdf = term.rope, term.sdf
         print(f"[INFO] Finger-node hand term: {len(targets)} targets x {NODE_COUNT} nodes, "
               f"{term.cells / 1e6:.0f} M way cells from "
-              f"{cfg.hand_tip_way_table_path}; rope field {rope.checks['name']} ({rope.checks['steps']} steps, noise "
-              f"{rope.checks['uses_noise']}, noise std {rope.noise_std}) of {rope.object_count} objects from {cfg.hand_rope_field_path}; their "
+              f"{cfg.hand_tip_way_table_path}; rope field {rope.checks['name']} at weight {cfg.hand_rope_detour_weight} "
+              f"({rope.checks['steps']} steps, noise {rope.checks['uses_noise']}, noise std {rope.noise_std}) of {rope.object_count} objects from {cfg.hand_rope_field_path}; their "
               f"signed distance {sdf.nbytes / 2 ** 20:.1f} MiB from {cfg.hand_rope_sdf_path}.")
         return term
 
@@ -1979,12 +1979,14 @@ class KestrelTaskState(TaskStateTracker):
         # clearance after the core reset's zero), published now that the ending episode's metrics are recorded; a
         # restore's own refreshed values stay (refresh_seated).
         rows = row_index(ids)
-        pending = self._start_values_pending[rows]
-        for column, buffer in enumerate((self.target_position_error_m, self.target_rotation_error_rad,
-                                         self.target_node_way_max_m, self.target_node_angle_max_rad,
-                                         self.target_effective_depth_m, self.object_clearance_m)):
-            buffer[rows] = torch.where(pending, self._start_values[rows, column].to(buffer.dtype), buffer[rows])
-        fill_rows(self._start_values_pending, rows, False)
+        if isinstance(rows, slice):
+            rows = torch.arange(len(self._start_values), device=self._start_values.device)[rows]
+        publish = self.__dict__.get("_publish_start")
+        if publish is None:
+            publish = self._publish_start = KernelLaunch(PUBLISH_START, self._start_values.device)
+        publish(len(rows), (rows, self._start_values, self._start_values_pending, self.target_position_error_m,
+                            self.target_rotation_error_rad, self.target_node_way_max_m, self.target_node_angle_max_rad,
+                            self.target_effective_depth_m, self.object_clearance_m))
 
     def goal_pose_error(self):
         self.sync_latest()

@@ -186,6 +186,23 @@ def _bind_row(
     lift_strict[n] = table_strict[q]
 
 
-START_TAIL, BIND_ROW = _start_tail, _bind_row
+@wp.kernel
+def _publish_start(ids: wp.array(dtype=wp.int64), values: wp.array2d(dtype=float), pending: wp.array(dtype=wp.bool),
+                   position_error: wp.array(dtype=float), rotation_error: wp.array(dtype=float),
+                   node_way: wp.array(dtype=float), node_angle: wp.array(dtype=float), depth: wp.array(dtype=float),
+                   clearance: wp.array(dtype=float)):
+    """The staged start values of the pending rows ``ids`` into the metrics' buffers (START_COLUMNS order)."""
+    n = int(ids[wp.tid()])
+    if pending[n]:
+        position_error[n] = values[n, 0]
+        rotation_error[n] = values[n, 1]
+        node_way[n] = values[n, 2]
+        node_angle[n] = values[n, 3]
+        depth[n] = values[n, 4]
+        clearance[n] = values[n, 5]
+        pending[n] = False
 
-__all__ = ["BIND_ROW", "START_COLUMNS", "START_TAIL"]
+
+START_TAIL, BIND_ROW, PUBLISH_START = _start_tail, _bind_row, _publish_start
+
+__all__ = ["BIND_ROW", "PUBLISH_START", "START_COLUMNS", "START_TAIL"]

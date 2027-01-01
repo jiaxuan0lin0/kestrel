@@ -209,7 +209,7 @@ def test_entropy_coefficients_follow_the_block_label_and_the_channel():
     # A floating palm's two 3-D balls are two arm-channel groups.
     assert torch.equal(config.entropy_coefficients(28)[:, :2], torch.tensor(config.entropy_ladder_arm)[:, None].expand(4, 2))
     assert config.entropy_coefficients(28).shape == (4, 24)
-    report = update.metrics.report(False)
+    report = update.finish_update()
     # The readout is the plain (unweighted) entropy.
     assert report["sapg/entropy_block0"] == 51.0 and report["sapg/entropy_block3"] == 4.5 * 51
     assert report["sapg/std_pose_block2"] == 1.0

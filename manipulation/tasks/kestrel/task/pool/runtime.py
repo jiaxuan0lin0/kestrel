@@ -14,13 +14,14 @@ from manipulation.tasks.kestrel.task.pool.state_codec import ContinuationStateCo
 from manipulation.tasks.kestrel.task.pool.paired_memory import PairedMemoryCodec, WINDOW_LENGTH_KEY
 from manipulation.tasks.kestrel.task.pool.burn_in import BurnIn
 from manipulation.tasks.kestrel.core.kernels.launch import KernelLaunch
+from manipulation.tasks.kestrel.core.kernels.row_fills import row_fills
 from manipulation.tasks.kestrel.task.pool.record_kernel import (
-    COPY_BEST, COUNT_UNRETAINED, ERRORS, FINGERPRINT_QUANTUM, FINISH_FRAME, FINISH_PRE, FINISH_STATES, RECORD_FRAME,
-    SPLITMIX)
+    COPY_BEST, COUNT_ENDING, COUNT_UNRETAINED, ERRORS, FINGERPRINT_QUANTUM, FINISH_FRAME, FINISH_PRE, FINISH_STATES,
+    RECORD_FRAME, SPLITMIX)
 from manipulation.tasks.kestrel.core.scene import physics_draws
 from manipulation.tasks.kestrel.core.scene.object_catalog import object_catalog
 from manipulation.tasks.kestrel.core.rl.episode_metrics import MetricTable
-from manipulation.tasks.kestrel.core.newton.solver_health import counted_episodes, fault_mask
+from manipulation.tasks.kestrel.core.newton.solver_health import fault_mask
 from manipulation.tasks.kestrel.task.course.ladder import COUNTING_POLICY, START_SOURCE_POOL
 from manipulation.tasks.kestrel.task.pool.state_codec import (
     ERROR_COLUMNS, OBJECT_SLOT_KEY, PALM_POSITION_COLUMN)
@@ -71,10 +72,13 @@ class TensorRows:
         self.bound += count
         self._reserve(self.bound)
         position = self.cursor + torch.cumsum(mask.long(), 0) - 1
+        rows = {}                       # by the dump row: the grown fields' differs
         for name, value in batch.items():
             destination = self.data[name]
-            rows = torch.where(mask, position, len(destination) - 1)
-            destination[rows] = value.to(destination.dtype)
+            dump = len(destination) - 1
+            if dump not in rows:
+                rows[dump] = torch.where(mask, position, dump)
+            destination[rows[dump]] = value.to(destination.dtype)
         self.cursor += mask.sum()
 
     def append(self, batch):
@@ -307,6 +311,10 @@ class ContinuationPool:
         self._finish_launch = KernelLaunch(FINISH_FRAME, self.device)
         self._finish_states_launch = KernelLaunch(FINISH_STATES, self.device)
         self._unretained_launch = KernelLaunch(COUNT_UNRETAINED, self.device)
+        self._ending_launch = KernelLaunch(COUNT_ENDING, self.device)
+        self._ending_columns = torch.tensor([self.YIELDS.index('final_successes')] + [self.OUTCOMES.index(name) for name in (
+            'completed_episodes', 'certified_episodes', 'postcert_table_contact_episodes', 'failed_episodes')],
+            dtype=torch.int32, device=self.device)
         self._finish_pre_out = (empty(n, dtype=torch.long), empty(n, dtype=torch.bool))
         self._finish_out = (empty(n, dtype=torch.bool), empty(n, dtype=torch.bool), empty(n, ERRORS, dtype=torch.float32),
                             empty(n, dtype=torch.float32), empty(n, dtype=torch.long), empty(n, dtype=torch.bool),
@@ -334,23 +342,11 @@ class ContinuationPool:
         index = (slots.clamp_min(0) * len(SOURCES) + sources.long()) * len(self.YIELDS) + self.YIELDS.index(name)
         self._yield_local.view(-1).index_add_(0, index, (mask & (slots >= 0)).long())
 
-    def _count_outcome(self, name, targets, sources, mask):
-        slots = self._target_index.slots(targets.long())
-        index = (slots.clamp_min(0) * len(SOURCES) + sources.long()) * len(self.OUTCOMES) + self.OUTCOMES.index(name)
-        self._outcome_local.view(-1).index_add_(0, index, (mask & (slots >= 0)).long())
-
-    def _count_episode_outcomes(self, tracker, ids, source, completed):
-        target = tracker.episode_goal_index[ids]
-        self._count_outcome('completed_episodes', target, source, completed)
-        self._count_outcome('certified_episodes', target, source, completed & tracker.lifecycle.prelift_latched[ids])
-        self._count_outcome('postcert_table_contact_episodes', target, source, completed & (tracker.post_lift_object_table_contact[ids] | tracker.post_lift_hand_table_contact[ids]))
-        self._count_outcome('failed_episodes', target, source, completed & tracker.ladder.ended_failed[ids])
-
-
     def _begin_rollout(self):
+        # The blocks that torch keeps from the update go back to the card if little else is free: the physics takes its memory there.
         if self.device.type == 'cuda':
             with torch.cuda.device(self.device):
-                if torch.cuda.mem_get_info(self.device)[0] < 1 << 30:
+                if torch.cuda.mem_get_info(self.device)[0] < 4 << 30:
                     torch.cuda.empty_cache()
 
     # A frame's score (the best supported fallback's order, a row's diagnostic): the palm position by the arm's palm
@@ -442,23 +438,11 @@ class ContinuationPool:
         lift = tracker.lift
         return (tracker.ladder.h[ids] < self.final_hold_row) & ~(lift.lifted_off[ids] | lift.lifted[ids])
 
-    def _success(self, ids):
-        """The ending episodes' final success (the strict row confirmed without a failure; the ladder's snapshot), never
-        an episode the solver fault ended (core/newton/solver_health.py: no outcome)."""
-        return self.state_codec.tracker.ladder.ended_final[ids] & counted_episodes(self.env, ids)
-
     def reset(self, env_ids):
         ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
         # The pool's statistics and recordings: the ending episodes (masks, no host read; the recording lanes record:
         # record_slot).
-        success = self._success(ids)
-        completed = counted_episodes(self.env, ids)
-        tracker = self.state_codec.tracker
-        source = self.kind[ids]
-        self._count_yield('final_successes', tracker.episode_goal_index[ids], source, success)
-        self._count_episode_outcomes(tracker, ids, source, completed)
-        self._record_episode_groups(ids, source, success, completed)
-        self.source_outcomes.index_add_(0, source, torch.stack((completed, success), -1).float())
+        self._count_endings(ids)
         terminal = self.state_codec.terminal_frames() if isinstance(self.state_codec, PairedMemoryCodec) else nullcontext()
         with self._timed('finish_recordings'), terminal:
             self._finish_recordings(ids)
@@ -466,26 +450,32 @@ class ContinuationPool:
         with self._timed('restore'):
             self._apply_restores(ids)
         slots = self.record_slot[ids]
-        fill_rows(self.record_frame, slots, 0)
-        fill_rows(self.record_run, slots, 0)
-        fill_rows(self.best_score, slots, torch.inf)
-        fill_rows(self.best_milestone, slots, False)
-        fill_rows(self.record_ready, slots, True)
+        row_fills(self, self.device)(slots, (
+            (self.record_frame, 0), (self.record_run, 0), (self.best_score, float("inf")), (self.best_milestone, False),
+            (self.record_ready, True)))
         self.record_ready[-1:].fill_(False)
         if self.burn_in is not None:
             self.burn_in.begin_episodes(slots)
 
-    def _record_episode_groups(self, ids, source, success, completed):
-        tracker = self.state_codec.tracker
+    def _count_endings(self, ids):
+        """The ending episodes of the lanes ``ids`` (k,), those that ended at a boundary without a solver fault: the counters
+        per target and source, the outcomes per source and the episode groups' rows (one launch). A final success is
+        the ladder's snapshot (the strict row confirmed without a failure); the limits are the ended episode's current
+        row's (the reset event has not rebound the lanes yet)."""
+        tracker, index, groups = self.state_codec.tracker, self._target_index, self.episode_groups
         ladder = tracker.ladder
-        # The ended episode's current row's limits (the reset event has not rebound the lanes yet).
-        limits = torch.stack((tracker.episode_position_tolerance_m[ids], tracker.episode_rotation_tolerance_rad[ids],
-                              tracker.episode_node_position_tolerance_m[ids],
-                              tracker.episode_node_rotation_tolerance_rad[ids]), -1)
-        self.episode_groups.add(tracker.episode_goal_index[ids], ladder.ended_h0[ids], source,
-                                self.state_codec.errors(ids), limits, success, tracker.ended_fixed_final[ids],
-                                self.env.episode_length_buf[ids] + tracker.next_goals.clock_offset[ids],
-                                ladder.ended_h[ids], ladder.ended_paid[ids], mask=completed)
+        keys, values = groups.rows(len(ids))
+        self._ending_launch(len(ids), (
+            ids, self.env.reset_buf, self.env.episode_length_buf, fault_mask(self.env), self.kind,
+            tracker.episode_goal_index, tracker.lifecycle.prelift_latched, tracker.post_lift_object_table_contact,
+            tracker.post_lift_hand_table_contact, ladder.ended_final, ladder.ended_failed, ladder.ended_h0, ladder.ended_h,
+            ladder.ended_paid, tracker.ended_fixed_final, tracker.next_goals.clock_offset,
+            *self.state_codec.frame_fields()[:5], tracker.episode_position_tolerance_m,
+            tracker.episode_rotation_tolerance_rad, tracker.episode_node_position_tolerance_m,
+            tracker.episode_node_rotation_tolerance_rad, index._sorted_labels, index._sorted_slots,
+            groups.index._sorted_labels, groups.index._sorted_slots, groups.SPAN, len(SOURCES), len(self.YIELDS),
+            len(self.OUTCOMES), self._ending_columns, self._yield_local.view(-1), self._outcome_local.view(-1),
+            self.source_outcomes, keys, values))
 
     def _finish_recordings(self, ids):
         """Stage the ending episodes' candidates (``ids`` (k,) the resetting lanes; a lane that does not record maps to

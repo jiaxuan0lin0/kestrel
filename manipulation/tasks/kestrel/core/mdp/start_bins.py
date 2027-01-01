@@ -31,6 +31,7 @@ import numpy as np
 import torch
 
 from manipulation.physics.newton.contact_materials import SurfaceClass
+from manipulation.tasks.kestrel.core.mdp.start_draw_kernels import start_bins
 
 MASS_EDGES_U: tuple[float, ...] = (1.0 / 3.0, 2.0 / 3.0)
 FRICTION_EDGES_G: tuple[float, ...] = (0.75, 1.0)
@@ -165,6 +166,9 @@ def friction_scalar(surface_factors: torch.Tensor, spec: dict) -> torch.Tensor:
 def native_start_bins(mass_u: torch.Tensor, surface_factors: torch.Tensor, spec: dict) -> torch.Tensor:
     """(N,) int64 each environment's physics cell from its mass place u (N,) and friction factors (N, surfaces)
     (module docstring; tensor operations only, no host read)."""
+    if mass_u.is_cuda:
+        # The steps below in one launch.
+        return start_bins(mass_u, surface_factors, spec)
     mass_edges = torch.tensor(spec["mass_edges_u"], dtype=mass_u.dtype, device=mass_u.device)
     g = friction_scalar(surface_factors, spec)
     friction_edges = torch.tensor(spec["friction_edges_g"], dtype=g.dtype, device=g.device)

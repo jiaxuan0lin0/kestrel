@@ -6,8 +6,8 @@ five distal pads' bands with the hand loaded) and the final hold B10 (the on-tab
 lift rows 11 ... 11.8 and the strict row 12, paying 7.5 per A row, 15 per B row, 100 for the final hold, 15 per lift
 row and 100 for 12, once each - spread over the row's 12 hold steps best-so-far (12-07), the rest at its confirmation;
 the best-so-far guidance's arm is env.actions.task_state.shaping_arm ("T": the palm to the reference, the live depth and
-the approach excess in both ladders, A0's pad reach, the finger part in ladder B from the switch's confirmation, on the
-region-guidance arm's rules: the support rule, the table region level, no claw-back), the palm metric palm_points; no
+the approach excess in both ladders, A0's pad reach, the finger part in ladder B from the switch's confirmation, with
+the support rule and no claw-back), the palm metric palm_points; no
 curriculum term."""
 
 from __future__ import annotations

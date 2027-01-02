@@ -770,9 +770,14 @@ def playback_catalog_diff(saved: Mapping, live: Mapping) -> tuple[list[str], lis
 COMPUTE_ONLY_PATHS = tuple(f"shared.model_inputs.{role}.head.0.entity_tokens.chunk_rows" for role in ("actor", "critic"))
 
 
+# The reward table_region_level, removed on 2027-01-02: a checkpoint trained with it loads and goes on without it.
+REMOVED_REWARD_PATHS = ("stage.reward.weights.table_region_level", "stage.reward.shaping.table_region_level",
+                        "stage.reward.shaping.arms.T.table_region", "stage.reward.shaping.kind")
+
+
 def contract_diff(saved: dict, live: dict, sources: Mapping[str, str], *, skip: Iterable[str] = ()) -> list[str]:
     missing = object()
-    skipped = (*COMPUTE_ONLY_PATHS, *skip)
+    skipped = (*COMPUTE_ONLY_PATHS, *REMOVED_REWARD_PATHS, *skip)
     result = []
 
     def visit(a, b, path):

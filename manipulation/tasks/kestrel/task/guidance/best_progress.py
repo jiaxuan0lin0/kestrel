@@ -91,10 +91,7 @@ regress of GOAL_CLEAR_M (2.5 cm) or GOAL_CLEAR_RAD (12.5 deg, about the same pri
 B10); a restore installs it pending (a restore starts before B10's confirmation: the pool records no frame from it on).
 Until 12-02 the episode's first C paid a certificate (7.5, its own term; removed with C by the user). Until 11-30
 (dcd131fc3 .. 30fc4868a) a per-step level 0.05 max(0, 1 - |z - T| / dH) with a success time bonus; before that the
-level 0.015 (f - b) / (1 - b); before 11-29 this same best-so-far. The table region (an arm with
-``table_region``: layout T's, the region-guidance arm's rule) is a per-step level of the object's position on the table
-top: TABLE_REGION_RATE / (1 + (x / a_x)^6 + (y / a_y)^6) of the object's root origin (x, y) relative to the environment origin, a_x / a_y TABLE_REGION_HALF_AXES_M, in the guidance window while the object
-is supported, no record (its own term). A non-finite value pays nothing and leaves B_q; a halted episode (a drop or
+level 0.015 (f - b) / (1 - b); before 11-29 this same best-so-far. A non-finite value pays nothing and leaves B_q; a halted episode (a drop or
 overload latch) pays nothing.
 
 The guidance window is judged at the step-start row (h before this boundary's confirmations, GATE_START_RULES): the
@@ -129,8 +126,8 @@ keep their rules. Nothing freezes inside the tolerance (the user 12-07 removed t
 guidance must not saturate at B10's gate, detour grasps pass its 2 cm / 25 deg). The critic reads the latch
 (``frontier_entered``); "inside" itself is the final-band context's (observations).
 
-One Warp launch per control step evaluates the exposure and every quantity, gate, payment, record reset and the table
-region level of every environment (_best_progress_step; its torch reference best_progress_reference, bit for bit on the CPU and CUDA:
+One Warp launch per control step evaluates the exposure and every quantity, gate, payment and record reset
+of every environment (_best_progress_step; its torch reference best_progress_reference, bit for bit on the CPU and CUDA:
 tests/kestrel/task/test_best_progress.py), plus K's patch traversal and score
 (reference_guidance.ReferenceKeptScore, two launches, masked to the kept rows). No host synchronisation. Until 11-28
 also the table unloading H = 1 / (1 + mean table force / weight) of a complete 50 ms window (3 per unit, from row 11
@@ -308,21 +305,9 @@ QUANTITIES = (
     Quantity("reference_kept", False, every_arm(4.0, 4.0), "kept_progress", "kept_rows", False, "1"),
 )
 QUANTITY_NAMES = tuple(q.name for q in QUANTITIES)
-# The table region level (the user 11-30; logs/analysis/workspace_region_20261130: CLAUDE_ANALYSIS.md, the Codex rounds),
-# its own term: TABLE_REGION_RATE Q per control step, Q = 1 / (1 + (x / a_x)^6 + (y / a_y)^6) of the object's root origin
-# (x, y) relative to the environment origin (the start region's centre: the FR3's reach over the table peaks at x
-# -0.10 .. -0.05 m and falls with x; the support and out-of-bounds rules' point), (a_x, a_y) TABLE_REGION_HALF_AXES_M.
-# Q >= 0.95 over |x| <= 11.9 cm, |y| <= 17.8 cm (every native start: x +-10, y +-15 cm), Q = 0.5 at x +-19.5 cm (5.5 cm
-# from the near edge, 10.5 cm from the far edge, where the reach is lowest) and y +-29 cm (6 cm from the sides); the
-# steepest pull (~7.5 / m) 4 - 9 cm inside the near edge, where the R5 policy's falls start (the centre within 8 cm of an
-# edge, the hull overhanging). In the guidance window (the step-start row; rows 0 .. 10.0), supported, running, no
-# failure; not in the lift rows. No record, no baseline.
-TABLE_REGION_RATE = 0.015
-TABLE_REGION_HALF_AXES_M = (0.195, 0.29)
-TABLE_REGION_TERM = "table_region_level"
-# The reward terms (KestrelRewardsCfg), each the sum of its quantities' payments (the region level its own; until
+# The reward terms (KestrelRewardsCfg), each the sum of its quantities' payments (until
 # 12-02 also the lift certificate's, 7.5 once at the first C, removed with C by the user).
-TERMS = tuple(dict.fromkeys(q.term for q in QUANTITIES)) + (TABLE_REGION_TERM,)
+TERMS = tuple(dict.fromkeys(q.term for q in QUANTITIES))
 # The goal's two quantities, adjacent: the position error, then the rotation error (goal_errors' order).
 GOAL_QUANTITY = QUANTITY_NAMES.index("object_goal_position")
 GOAL_QUANTITIES = slice(GOAL_QUANTITY, GOAL_QUANTITY + 2)
@@ -376,15 +361,13 @@ GATE_START_RULES = ("guidance_window", "a0_row")
 # The arms (env.actions.task_state.shaping_arm): the ladder layout each needs, its finger rows ("layout_node_rows": the
 # layout's node flag), whether the coupled quantities' payments take the contact-memory coupling on the layout's coupled
 # rows (decided) and whether the object-directed reach pays.
-# Layout T's arm (the user 11-30, "以后在区域引导基础上"): "T" the two ladders' guidance on the region-guidance arm's
-# rules (aot_fr3_R8_A_noobj's arm R-noobj on 30fc4868a) - "support_rule": True (every hold, window and guidance step
-# waits on table_support.object_supported: resting on the table top or held by the hand), "table_region": the table
-# region level over the guidance window (A0 .. B10), "fall_clawback": False (rewards.FallClawback pays nothing and the
+# Layout T's arm (the user 11-30): "T" the two ladders' guidance - "support_rule": True (every hold, window and guidance step
+# waits on table_support.object_supported: resting on the table top or held by the hand), "fall_clawback": False (rewards.FallClawback pays nothing and the
 # critic's balance column reads 0; the endings keep their own prices). Until 11-30 layout R's arms R, R-noobj and B
 # (their frozen trees).
 ARMS = {
     "T": {"layout": "T", "finger_rows": "layout_node_rows", "coupled_payment": True, "support_rule": True,
-          "fall_clawback": False, "table_region": True},
+          "fall_clawback": False},
 }
 SHAPING_ARMS = tuple(ARMS)
 
@@ -432,7 +415,6 @@ _DEPTH = wp.constant(DEPTH_QUANTITY)
 _THUMB_PAD = wp.constant(THUMB_PAD_QUANTITY)
 _OTHER_PAD = wp.constant(OTHER_PAD_QUANTITY)
 _GOAL = wp.constant(GOAL_QUANTITY)
-_REGION = wp.constant(TERMS.index(TABLE_REGION_TERM))
 _vecq = wp.types.vector(length=len(QUANTITIES), dtype=wp.float32)
 _vect = wp.types.vector(length=len(TERMS), dtype=wp.float32)
 _vec5 = wp.types.vector(length=5, dtype=wp.float32)
@@ -528,8 +510,7 @@ def _best_progress_step(
     supported: wp.array(dtype=wp.bool), new_high: wp.array(dtype=wp.bool),
     row_hold: wp.array(dtype=wp.int64),
     history: wp.array3d(dtype=float), history_count: wp.array(dtype=wp.int64),
-    region_rows: wp.array(dtype=wp.bool), support_rows: wp.array(dtype=wp.bool), region_rate: float,
-    inverse_region_x: float, inverse_region_y: float,
+    support_rows: wp.array(dtype=wp.bool),
     set_column: wp.array(dtype=int), background: float, inverse_dt: float, best: wp.array2d(dtype=float),
     gap: wp.array2d(dtype=float),
     rate: wp.array2d(dtype=float), episode: wp.array2d(dtype=float), slack: wp.array2d(dtype=float),
@@ -1011,16 +992,6 @@ def _best_progress_step(
         entered_bit = float(1.0)
     critic[n, _ENTERED] = entered_bit
     if install == 0:
-        # The table region level (TABLE_REGION_RATE / (1 + (x / a_x)^6 + (y / a_y)^6) per control step) in the arm's
-        # region rows at the step-start row, supported, running, no failure; nothing for a non-finite position.
-        if region_rows[start_row] and supported[n] and running and (not failed[n]):
-            u = (object_pose[n, 0] - origins[n, 0]) * inverse_region_x
-            w = (object_pose[n, 1] - origins[n, 1]) * inverse_region_y
-            u2 = u * u
-            w2 = w * w
-            cost = u2 * u2 * u2 + w2 * w2 * w2
-            if wp.isfinite(cost):
-                sums[_REGION] = sums[_REGION] + region_rate / (1.0 + cost)
         history_count[n] = history_count[n] + wp.int64(1)
         for t in range(_T):
             rate[n, t] = sums[t] * inverse_dt
@@ -1053,8 +1024,7 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
                             switch_row: int, switch_q,
                             supported, new_high, row_hold, history,
                             history_count,
-                            region_rows, support_rows, region_rate: float, inverse_region_x: float,
-                            inverse_region_y: float,
+                            support_rows,
                             set_column, background: float, inverse_dt: float, best, gap, rate, episode, slack,
                             shadow, repaid, critic) -> None:
     """One control step (``install`` 0) or an install (``install`` 1: a restore, or the episode start's seed) of every
@@ -1124,9 +1094,7 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
     pending), the set bits of the scalar quantities (at ``set_column``), one per family (``family_q`` 0 / 1: every
     member set), the exposures (0 where not finite), each goal clear's origin (0 pending), armed bit and funded
     level and the frontier latch. Step only: ``rate`` (N, T) = the sum
-    over each term's quantities (in order) of their payments; the table region's term ``region_rate`` / (1 + u^6 + w^6), u = (x - origin x) x
-    ``inverse_region_x``, w = (y - origin y) x ``inverse_region_y`` of the object's root (u^6 as (u u)(u u)(u u)), where
-    ``region_rows`` (K,) at the step-start row, supported, running, no failure and a finite u^6 + w^6 - times
+    over each term's quantities (in order) of their payments, times
     ``inverse_dt``, ``episode`` (N, T) += that sum and ``history_count`` + 1. The switch to ladder B (a step whose
     boundary confirmed A0, the row ``switch_row``: step-start h below it, the confirmed rows at or beyond it, no
     failure; the user 11-30 with Codex, "S 边界无偿建立参考 best 及每指起点", 12-02 at A0): the finger families' start
@@ -1410,22 +1378,12 @@ def best_progress_reference(install: int, include, level, confirmed, delta_h, ro
     pads = new_best[:, THUMB_PAD_QUANTITY:OTHER_PAD_QUANTITY + 1]
     pad_best.copy_(torch.where(rows, torch.where(torch.isfinite(pads), pads, -1.0), pad_best))
     if not install:
-        # The table region level (the kernel's block; a tensor division, as the kernel's).
-        u = (object_pose[:, 0] - origins[:, 0]) * inverse_region_x
-        w = (object_pose[:, 1] - origins[:, 1]) * inverse_region_y
-        u2 = u * u
-        w2 = w * w
-        cost = u2 * u2 * u2 + w2 * w2 * w2
-        placed = region_rows[start_row] & supported & running & ~failed & torch.isfinite(cost)
-        region = torch.where(placed, torch.full_like(cost, region_rate) / (1.0 + cost), 0.0)
         sums = []
         for t in range(rate.shape[1]):
             acc = torch.zeros_like(palm_position)
             for q in range(len(QUANTITIES)):
                 if int(terms[q]) == t:
                     acc = acc + pay[:, q]
-            if t == TERMS.index(TABLE_REGION_TERM):
-                acc = acc + region
             sums.append(acc)
         sums = torch.stack(sums, -1)
         rate.copy_(sums * inverse_dt)
@@ -1481,8 +1439,7 @@ def guidance_rows(layout, shaping_arm: str, device) -> dict[str, torch.Tensor]:
     tracking until the last opening; ReferenceRecall), ``start_gates`` (Q,) bool the quantities whose gate is judged
     at the step-start row (GATE_START_RULES), ``rates`` (K, Q) float32 the phase rates (rates_of the arm at each
     row's phase_of_row; a zero rate closes the row's gate), ``switch_q`` (Q,) bool the quantities the switch's confirmation installs
-    (rate 0 in ladder A, positive in ladder B) and ``region_rows`` (K,) bool the rows whose step-start row pays the
-    table region level (the guidance window where the arm has ``table_region``), ``support_rows`` (K,) bool the rows on
+    (rate 0 in ladder A, positive in ladder B) and ``support_rows`` (K,) bool the rows on
     which the object's support gates the quantities (the table phase, every row before the first lift row; the user
     11-30: no support rule in the lift phase)."""
     if shaping_arm not in ARMS:
@@ -1513,8 +1470,6 @@ def guidance_rows(layout, shaping_arm: str, device) -> dict[str, torch.Tensor]:
         "switch_q": torch.tensor(switch, dtype=torch.bool, device=device),
         "support_rows": torch.tensor([k < layout.lift_row for k in range(1, layout.K + 1)], dtype=torch.bool,
                                      device=device),
-        "region_rows": torch.tensor([open_ and arm["table_region"] for open_ in _rule_rows("guidance_window", layout, arm)],
-                                    dtype=torch.bool, device=device),
     }
 
 
@@ -1580,8 +1535,6 @@ class BestProgress:
         # has paid since the episode start, net of its clears (log only: lift.GoalLog).
         self.goal_funded = torch.zeros(n, 2, device=device)
         self.goal_paid = torch.zeros(n, 2, device=device)
-        self._region = (f32(TABLE_REGION_RATE), reciprocal_f32(TABLE_REGION_HALF_AXES_M[0]),
-                        reciprocal_f32(TABLE_REGION_HALF_AXES_M[1]))
         # A0's pad reach distances (object_reach.py; NaN for an arm without them) and A0's run for the contact hold
         # (the ladder's A0 count of the boundary, ladder.LadderState.a0_run; its row and its hold).
         self.object_reach = None
@@ -1700,8 +1653,7 @@ class BestProgress:
                 t.ladder.step_interval_max, *self._final, r["start_gates"], self.family,
                 self._switch_row, r["switch_q"], t.ladder.step_supported, t.ladder.step_new_high,
                 self.row_hold, self.history,
-                self.history_count, r["region_rows"], r["support_rows"],
-                *self._region, self.set_column,
+                self.history_count, r["support_rows"], self.set_column,
                 *self._scalars, self.best, self.gap, self.rate, self.episode, self.reset_slack, self.shadow,
                 self.reset_repaid, self.critic)
 
@@ -1867,7 +1819,7 @@ def best_progress_contract(env) -> dict:
     return {"kind": ("best_so_far_linear_raw_quantities_v14_layout_t_a0_then_ladder_b_phase_rates_a0_confirmation_"
                      "install_settled_record_reset_t5s_approach_excess_and_live_depth_records_frozen_off_the_table_the_objects_"
                      "goal_position_and_rotation_errors_best_so_far_from_b10_finger_quantities_two_way_uncoupled_at_the_b9_"
-                     "to_b10_frontier_and_region_level"),
+                     "to_b10_frontier"),
             "quantities": [{"name": q.name, "lower_is_better": q.lower,
                             "rates": {arm: list(rates_of(q, arm)) for arm in SHAPING_ARMS}, "term": q.term,
                             "gate": q.gate, "memory_coupled_payment": q.coupled, "unit": q.unit,
@@ -1911,15 +1863,11 @@ def best_progress_contract(env) -> dict:
                                "table_top_at_the_live_object_pose_lower_better_guidance_window_at_the_step_start_row_"
                                "frozen_off_the_table_no_record_reset_uncoupled_every_target_separate_from_the_approach_"
                                "excess_an_install_sets_B_unpaid")},
-            "table_region_level": {"rate_per_step": TABLE_REGION_RATE, "half_axes_m": list(TABLE_REGION_HALF_AXES_M),
-                                   "rule": ("rate_over_1_plus_x_over_ax_pow6_plus_y_over_ay_pow6_object_root_minus_env_"
-                                            "origin_guidance_window_at_the_step_start_row_supported_running_no_failure_"
-                                            "no_record")},
             "arms": {name: {"layout": arm["layout"], "finger_rows": arm["finger_rows"],
                             "coupled_payment": arm["coupled_payment"], "object_reach": pays_object_reach(name),
                             "support_rule": arm["support_rule"], "fall_clawback": arm["fall_clawback"],
                             "fall_clawback_endings": list(arm.get("fall_clawback_endings", ())),
-                            "fall_price": float(arm.get("fall_price", 0.0)), "table_region": arm["table_region"]}
+                            "fall_price": float(arm.get("fall_price", 0.0))}
                      for name, arm in ARMS.items()},
             "fall_clawback": ("arms_with_fall_clawback_take_back_max_0_S_S_every_reward_term_but_the_ending_prices_the_"
                               "balanced_tail_and_itself_since_the_start_or_restore_on_the_listed_endings_in_every_phase_"
@@ -1950,7 +1898,6 @@ __all__ = ["ARMS", "BestProgress", "CHAIN_QUANTITY", "CRITIC_COLUMNS", "EXPOSURE
            "APPROACH_QUANTITY", "DEPTH_QUANTITY", "GATE_START_RULES", "GOAL_CLEAR_M", "GOAL_CLEAR_RAD", "GOAL_QUANTITIES",
            "GOAL_QUANTITY", "OTHER_PAD_QUANTITY",
            "CLAW_COLUMN", "CLAW_COLUMNS",
-           "TABLE_REGION_HALF_AXES_M", "TABLE_REGION_RATE", "TABLE_REGION_TERM",
            "THUMB_PAD_QUANTITY", "PAD_QUANTITY", "PHASES", "every_arm", "phase_of_row",
            "pays_object_reach", "rates_of", "SCALAR_QUANTITIES", "SHAPING_ARMS",
            "ResetSlackLog",

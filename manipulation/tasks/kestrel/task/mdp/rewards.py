@@ -320,9 +320,6 @@ class KestrelRewardsCfg:
     object_goal_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
                                             params={"term": "object_goal_progress"})
     kept_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "kept_progress"})
-    # The table region level (the user 11-30; best_progress.TABLE_REGION_RATE at the region's centre): the object kept
-    # in the table's working region during the table phase.
-    table_region_level: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "table_region_level"})
     # Until 11-28 also the table unloading's best-so-far term and the after-C load record (weight 3), removed by the
     # user (LIFT_SUPPORT.md: both paid for leaving the table entirely).
     # The balanced failure settlement (core/mdp/balanced_failure.py) instead of arm D's fixed 2/s tail (user 11-06:

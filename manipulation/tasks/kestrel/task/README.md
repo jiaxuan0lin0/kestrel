@@ -150,8 +150,6 @@ that the term does not pay in that part.
   two-way once the hand has been inside the final bands.
 - If the object's position error grows by 2.5 cm from its best value, or its rotation error by 12.5 deg, the payment for what
   was lost is taken back, for each of the two on its own.
-- `table_region_level` pays up to 0.015 per control step while the object is supported near the middle of the table, in
-  rows A and B. It falls to half at 19.5 cm in x and 29 cm in y from the centre.
 
 ### Milestones and contact records
 

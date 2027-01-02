@@ -230,7 +230,6 @@
   "contact_hold_progress",
   "object_goal_progress",
   "kept_progress",
-  "table_region_level",
   "balanced_failure_tail",
   "fall_clawback",
   "zero_reward_on_solver_fault"

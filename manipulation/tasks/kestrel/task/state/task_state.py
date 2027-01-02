@@ -2316,8 +2316,8 @@ class KestrelTaskStateCfg(TaskStateCfg):
     hand_object_soft_max_cost_rate: float = 3.0
     # The best-so-far shaping's arm (best_progress.ARMS; layout T, the user 11-30): "T" the two ladders' guidance (the palm
     # to the reference, the live depth and the approach excess in both ladders, A0's pad reach, the finger part in
-    # ladder B) on the region-guidance arm's rules (the user 11-30, "以后在区域引导基础上": the support rule, the table region
-    # level, no claw-back). It must name the configured ladder_layout; the stage contract records it with its gates and
+    # ladder B) with the support rule and no
+    # claw-back (the user 11-30). It must name the configured ladder_layout; the stage contract records it with its gates and
     # rules.
     shaping_arm: str = "T"
 

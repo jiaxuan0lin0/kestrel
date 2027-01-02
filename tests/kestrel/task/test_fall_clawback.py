@@ -20,7 +20,7 @@ DT = 1.0 / 60.0
 CLAWBACK_ARM = {"layout": "T", "finger_rows": "layout_node_rows", "coupled_payment": True, "support_rule": False,
                 "fall_clawback": True, "fall_clawback_endings": ("object_out_of_bounds", "hand_table_overload",
                                                                  "hand_object_overload"),
-                "fall_price": 10.0, "table_region": False}
+                "fall_price": 10.0}
 TERMS = ("ladder_milestone", "table_contact_cost", "palm_progress", "time_out", "overload", "object_out_of_bounds",
          "balanced_failure_tail", "fall_clawback")
 ENDINGS = ("time_out", "hand_table_overload", "hand_object_overload", "object_out_of_bounds", "success")

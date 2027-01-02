@@ -62,8 +62,7 @@ NAMES = ("install", "include", "level", "confirmed", "delta_h", "row_gates", "co
          "rates", "lower", "terms", "coupled_q", "frozen_q", "while_depth_q", "resets_q", "two_way_q", "frontier_q", "frontier_row",
          "frontier_entered", "interval_max", "final_position", "final_rotation", "final_way", "final_angle",
          "start_q", "family_q", "switch_row", "switch_q", "supported", "new_high", "row_hold", "history", "history_count",
-         "region_rows", "support_rows", "region_rate", "inverse_region_x", "inverse_region_y",
-         "set_column",
+         "support_rows", "set_column",
          "background", "inverse_dt", "best", "gap", "rate", "episode", "slack", "shadow", "repaid",
          "critic")
 I = {name: i for i, name in enumerate(NAMES)}
@@ -198,14 +197,7 @@ def _state(n, rng, arm="T"):
     pad_best[torch.rand(n, 2, generator=rng) < 0.3] = -1.0
     values.update(pad_best=pad_best, a0_run=torch.randint(0, 15, (n,), generator=rng), a0_row=0, a0_hold=12,
                   inverse_a0_hold=reciprocal_f32(12))
-    # The table region level (the user 11-30): the object's xy over the whole table and beyond (drawn last).
-    # The table region level over the guidance window (layout T's arm).
-    values.update(region_rows=torch.tensor([k < layout.guidance_window_end for k in range(K)]),
-                  support_rows=torch.tensor([k < layout.lift_row - 1 for k in range(K)]),
-                  region_rate=f32(bp.TABLE_REGION_RATE),
-                  inverse_region_x=reciprocal_f32(bp.TABLE_REGION_HALF_AXES_M[0]),
-                  inverse_region_y=reciprocal_f32(bp.TABLE_REGION_HALF_AXES_M[1]))
-    values["object_pose"][:, :2] = 0.8 * torch.rand(n, 2, generator=rng) - 0.4
+    values.update(support_rows=torch.tensor([k < layout.lift_row - 1 for k in range(K)]))
     # The hold-break claw-backs of the goal's two errors (drawn last): their arming, origins and funded levels; a tenth of the
     # lanes start the goal's records now.
     unit = torch.tensor([0.4, math.pi])
@@ -237,7 +229,7 @@ def _state(n, rng, arm="T"):
     # (drawn last).
     live = bp.QUANTITY_NAMES.index("live_depth")
     values["best"][:, live] = torch.where(bits(0.5), 0.05 * torch.rand(n, generator=rng), values["best"][:, live])
-    assert len(NAMES) == 117
+    assert len(NAMES) == 113
     return [values[name] for name in NAMES]
 
 
@@ -265,7 +257,7 @@ def test_the_quantity_table_and_the_reader_terms_agree():
     certificate (C removed, 12-02); the critic 78 columns: the six seated exposures, then the two goal claw-backs' state."""
     fingers = ("thumb", "index", "middle", "ring", "pinky")
     assert len(bp.QUANTITIES) == 25 and bp.TERMS == PROGRESS_TERMS and bp.SHAPING_ARMS == ("T",)
-    assert bp.TERMS[-1] == bp.TABLE_REGION_TERM and "lift_certificate" not in bp.TERMS
+    assert "lift_certificate" not in bp.TERMS
     assert not hasattr(bp, "LIFT_CERTIFICATE_TERM") and not hasattr(bp, "LIFT_CERTIFICATE_PAYMENT")
     assert "lift_height_level" not in bp.TERMS and "lift_success_bonus" not in bp.TERMS
     for family, first, rate, worst in (("chain", bp.CHAIN_QUANTITY, 4.8, 48.0), ("pad_angle", bp.PAD_QUANTITY, 0.96,
@@ -356,11 +348,6 @@ def test_the_kernel_equals_its_torch_reference_bit_for_bit(arm, install, device)
         torch.testing.assert_close(fused[i], reference[i], atol=0, rtol=0, equal_nan=True)
     if not install:
         assert (fused[I["rate"]] > 0).any() and (fused[I["gap"]] > 0).any()
-        # The table region level pays in the window and not beyond it, over the whole range of its quality.
-        region = fused[I["rate"]][:, bp.TERMS.index(bp.TABLE_REGION_TERM)].cpu() * DT
-        paid = region > 0
-        assert paid.any() and (~paid).any() and (region[paid].max() > 0.9 * bp.TABLE_REGION_RATE)
-        assert (region[paid].min() < 0.2 * bp.TABLE_REGION_RATE) and not paid[6:9].any()
         # The goal's errors pay somewhere and not everywhere; the approach excess and the live depth (records) pay
         # somewhere, the never-reset depth never charges.
         lift = fused[I["rate"]][:, bp.TERMS.index("object_goal_progress")].cpu()
@@ -412,9 +399,6 @@ def _one(arm="T", row_name="A0"):
     # Outside the final tolerance, the frontier not entered (the first-entry tests set them).
     args[I["interval_max"]] = OUTSIDE.clone()
     args[I["frontier_entered"]] = torch.zeros(1, dtype=torch.bool)
-    # The table region level pays every supported step (test_the_table_region_level): off here, so a step's total is
-    # its quantities' payments.
-    args[I["region_rate"]] = 0.0
     return args
 
 
@@ -738,10 +722,8 @@ def test_the_arms_gates_on_layout_t():
     # The recall rows are evaluated up to the direction quantity's last opening (its closed-gate tracking).
     evaluated = bp.guidance_rows(layout, "T", "cpu")["recall_rows"].tolist()
     assert evaluated == [k <= final for k in range(len(labels))]
-    # Layout T's arm pays the table region level over the guidance window, A0 .. B10 (the region-guidance arm's rule; the
-    # user 11-30, "以后在区域引导基础上"), and keeps the support rule without the claw-back.
-    assert bp.guidance_rows(layout, "T", "cpu")["region_rows"].tolist() == [k <= final for k in range(len(labels))]
-    assert bp.ARMS["T"]["support_rule"] and bp.ARMS["T"]["table_region"] and not bp.ARMS["T"]["fall_clawback"]
+    # Layout T's arm keeps the support rule without the claw-back.
+    assert bp.ARMS["T"]["support_rule"] and not bp.ARMS["T"]["fall_clawback"]
     with pytest.raises(ValueError):
         bp.guidance_rows(layout, "R", "cpu")
 
@@ -1609,69 +1591,26 @@ def test_a_restore_installs_the_goals_errors_unarmed_and_pending_before_b10():
         assert _lift_step(fresh, 0.37, kernel, goal_started=False) == pytest.approx(P_RATE * 0.01, abs=1e-4)
 
 
-def test_the_table_region_level():
-    """The user 11-30: TABLE_REGION_RATE / (1 + (x / 0.195)^6 + (y / 0.29)^6) per control step of the object's root
-    relative to the environment origin - the full rate at the origin, half on the axes' ends, a nearly flat core over
-    the native starts (>= 0.96 at x +-10, y +-15 cm), small at the edges -, in the guidance window judged at the
-    step-start row (the interval confirming 10.0 pays, a lift row does not), only supported, running, without a failure
-    and with a finite position (layout T's arm over its guidance window A0 .. B10: test_the_arms_gates_on_layout_t).
-    Kernel and torch reference alike."""
-    layout, _ = _tables("T")
-    names = [row.name for row in layout.rows]
-    window, lift = names.index("B1") + 1, names.index("11") + 1
-    offsets = [(0.0, 0.0), (0.195, 0.0), (0.0, -0.29), (-0.25, 0.0), (0.10, 0.15), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0),
-               (0.0, 0.0), (0.0, 0.0), (float("nan"), 0.0), (0.30, 0.35), (0.195, 0.29)]
-    n = len(offsets)
-    args = _state(n, torch.Generator().manual_seed(21), "T")
-    for name in ("drop", "failed", "severe", "excessive"):
-        args[I[name]] = torch.zeros(n, dtype=torch.bool)
-    args[I["supported"]] = torch.ones(n, dtype=torch.bool)
-    args[I["origins"]] = torch.tensor([[0.3, -0.1, 0.0]]).expand(n, 3).clone()
-    args[I["object_pose"]][:, :2] = args[I["origins"]][:, :2] + torch.tensor(offsets)
-    level = torch.full((n,), window)
-    level[8:10] = lift
-    args[I["level"]], args[I["confirmed"]] = level, level - 1
-    args[I["delta_h"]] = torch.zeros(n, dtype=torch.int64)
-    args[I["delta_h"]][9] = 1                                   # this interval confirmed 10.0 (and so entered 11)
-    args[I["supported"]][5] = False
-    args[I["failed"]][6] = True
-    args[I["drop"]][7] = True
-    ax, ay = bp.TABLE_REGION_HALF_AXES_M
-    quality = [1.0 / (1.0 + (x / ax) ** 6 + (y / ay) ** 6) for x, y in offsets]
-    expected = torch.tensor([q if i not in (5, 6, 7, 8, 10) else 0.0 for i, q in enumerate(quality)])
-    expected = expected * bp.TABLE_REGION_RATE
-    for kernel in (True, False):
-        out = _run(args, kernel=kernel)
-        paid = out[I["rate"]][:, bp.TERMS.index(bp.TABLE_REGION_TERM)] * DT
-        torch.testing.assert_close(paid, expected, rtol=1e-5, atol=1e-9)
-    assert expected[1] == pytest.approx(0.5 * bp.TABLE_REGION_RATE) and expected[4] > 0.96 * bp.TABLE_REGION_RATE
-    assert expected[0] == pytest.approx(0.015) and expected[12] == pytest.approx(0.005)
-    assert 0.1 * bp.TABLE_REGION_RATE < expected[3] < 0.2 * bp.TABLE_REGION_RATE
-    # Nothing at an install (the seed or a restore pays no step).
-    args[I["install"]], args[I["include"]] = 1, torch.ones(n, dtype=torch.bool)
-    args[I["rate"]] = torch.zeros(n, T)
-    assert not _run(args)[I["rate"]].any()
-
-
 def test_the_step_start_row_is_h_minus_the_boundarys_change_of_h():
     """Codex round 5: the ledger's step-start row is h minus the boundary's change of h (ladder.LadderState
-    .step_h_delta): the boundary confirming row 11 starts at B10 - the table region level open there. Kernel and torch
-    reference alike (until 12-11 also a put-back's negative change, removed with it)."""
+    .step_h_delta): the boundary confirming row 11 starts at B10 - the live depth's guidance window open there, closed
+    at a boundary that confirms nothing. Kernel and torch reference alike."""
     layout = _layout("T")
     names = [row.name for row in layout.rows]
-    region = bp.TERMS.index(bp.TABLE_REGION_TERM)
     for kernel in (True, False):
-        for delta, paid in ((1, True),):
+        for delta, paid in ((1, True), (0, False)):
             args = _one("T", "11")
-            args[I["region_rate"]] = f32(bp.TABLE_REGION_RATE)
-            args[I["object_pose"]][0, :2] = args[I["origins"]][0, :2]
+            args[I["best"]][0, bp.DEPTH_QUANTITY] = 0.02                      # 2 cm deep until now, 1 cm in this step
+            args[I["reference_height"]] = torch.tensor([-0.01])
+            args[I["table_force"]] = torch.tensor([5.0])
             args[I["confirmed"]] = torch.tensor([names.index("11")])          # h at the final hold
             args[I["delta_h"]] = torch.tensor([delta])
             if kernel:
                 KernelLaunch(bp._best_progress_step, "cpu")(1, args)
             else:
                 bp.best_progress_reference(*args)
-            assert (float(args[I["rate"]][0, region]) > 0.0) == paid, (kernel, delta)
+            depth = float(args[I["rate"]][0, bp.TERMS.index("depth_progress")])
+            assert (depth > 0.0) == paid, (kernel, delta)
 
 
 def _freeze_step(args, kernel, interval, **values):

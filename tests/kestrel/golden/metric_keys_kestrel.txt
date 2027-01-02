@@ -940,7 +940,6 @@ extras/log/Episode_Reward/success_bonus
 extras/log/Episode_Reward/success_hold_record
 extras/log/Episode_Reward/table_contact_cost
 extras/log/Episode_Reward/table_force_excess_cost
-extras/log/Episode_Reward/table_region_level
 extras/log/Episode_Reward/table_success_bonus
 extras/log/Episode_Reward/thumb_contact_record
 extras/log/Episode_Reward/time_out
